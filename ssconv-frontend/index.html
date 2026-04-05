@@ -150,15 +150,24 @@ const STATE_KEY='ssconv-state-v1';
 
 const DEFAULT_BACKEND='http://127.0.0.1:7694';
 
-function resolveBackendUrl(){
-  // 1. Origin auto-detect (only over http/https, not file://)
+const BACKEND_PORT='7694';
+
+function deriveBackendUrl(){
+  // Derive from current page: keep scheme+hostname, force port 7694
   const proto=window.location.protocol;
-  if(proto==='http:'||proto==='https:')return window.location.origin;
-  // 2. Previously saved value
+  if(proto==='http:'||proto==='https:')return proto+'//'+window.location.hostname+':'+BACKEND_PORT;
+  return null;
+}
+
+function resolveBackendUrl(){
+  // 1. Previously saved/manual value
   try{
     const raw=localStorage.getItem(STATE_KEY);
     if(raw){const s=JSON.parse(raw);if(typeof s.backendUrl==='string'&&s.backendUrl)return s.backendUrl}
   }catch{}
+  // 2. Derive from page origin (http/https only)
+  const derived=deriveBackendUrl();
+  if(derived)return derived;
   // 3. Hardcoded fallback
   return DEFAULT_BACKEND;
 }
@@ -238,10 +247,8 @@ const CAT_TIPS={
 $.getJSON('rulesets.json').done(d=>{
   allRules=d;
   if(!restoreState())seedDefaults();
-  // Backend URL: origin-detect (http/https) takes priority over saved value
-  const proto=window.location.protocol;
-  if(proto==='http:'||proto==='https:')$('#backendUrl').val(window.location.origin);
-  else if(!$('#backendUrl').val())$('#backendUrl').val(resolveBackendUrl());
+  // Backend URL: saved/manual value wins, then derived, then fallback
+  if(!$('#backendUrl').val())$('#backendUrl').val(resolveBackendUrl());
 }).always(()=>{buildTabs();render();updateNote();bindEvents();gen()});
 
 // Theme
@@ -417,9 +424,24 @@ async function gen(){
 }
 function oB(l,id){return'<div class="ob"><div class="ol">'+esc(l)+'</div><pre id="'+id+'"></pre><button class="btn btn-sm btn-copy" data-target="'+id+'">Copy</button></div>'}
 
+function copyText(txt){
+  if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(txt);
+  // Fallback: temporary textarea + execCommand
+  return new Promise((resolve,reject)=>{
+    const ta=document.createElement('textarea');
+    ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.select();
+    try{document.execCommand('copy')?resolve():reject()}catch(e){reject(e)}
+    finally{document.body.removeChild(ta)}
+  });
+}
+
 $(document).on('click','.btn-copy',function(){
   const $b=$(this),txt=$('#'+$b.data('target')).text();
-  navigator.clipboard.writeText(txt).then(()=>{$b.text('Copied!').addClass('copied');setTimeout(()=>$b.text('Copy').removeClass('copied'),1500)});
+  copyText(txt).then(
+    ()=>{$b.text('Copied!').addClass('copied');setTimeout(()=>$b.text('Copy').removeClass('copied'),1500)},
+    ()=>{$b.text('Failed').css('color','var(--danger)');setTimeout(()=>{$b.text('Copy').css('color','')},1500)}
+  );
 });
 
 function bindEvents(){

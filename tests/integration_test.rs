@@ -836,6 +836,85 @@ fn test_large_rule_set_parses_fine_in_core() {
 }
 
 // ---------------------------------------------------------------------------
+// Default sniffer and DNS config tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_generated_config_includes_sniffer_defaults() {
+    let input = PipelineInput {
+        request: simple_request(),
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    };
+
+    let output = convert(input).unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+
+    // Sniffer section
+    let sniffer = yaml.get("sniffer").expect("should have sniffer section");
+    assert_eq!(sniffer.get("enable").unwrap().as_bool().unwrap(), true);
+    assert_eq!(
+        sniffer.get("force-dns-mapping").unwrap().as_bool().unwrap(),
+        true
+    );
+    assert_eq!(
+        sniffer.get("parse-pure-ip").unwrap().as_bool().unwrap(),
+        false
+    );
+    assert_eq!(
+        sniffer
+            .get("override-destination")
+            .unwrap()
+            .as_bool()
+            .unwrap(),
+        true
+    );
+
+    // sniff.TLS.ports
+    let sniff = sniffer.get("sniff").unwrap();
+    let tls = sniff.get("TLS").unwrap();
+    let ports = tls.get("ports").unwrap().as_sequence().unwrap();
+    assert_eq!(ports[0].as_u64().unwrap(), 443);
+
+    // skip-domain is omitted when empty
+    assert!(sniffer.get("skip-domain").is_none());
+}
+
+#[test]
+fn test_generated_config_includes_dns_defaults() {
+    let input = PipelineInput {
+        request: simple_request(),
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    };
+
+    let output = convert(input).unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+
+    let dns = yaml.get("dns").expect("should have dns section");
+    assert_eq!(dns.get("enable").unwrap().as_bool().unwrap(), true);
+    assert_eq!(dns.get("listen").unwrap().as_str().unwrap(), "0.0.0.0:1053");
+    assert_eq!(dns.get("ipv6").unwrap().as_bool().unwrap(), false);
+    assert_eq!(dns.get("use-hosts").unwrap().as_bool().unwrap(), false);
+    assert_eq!(
+        dns.get("enhanced-mode").unwrap().as_str().unwrap(),
+        "redir-host"
+    );
+
+    let default_ns = dns
+        .get("default-nameserver")
+        .unwrap()
+        .as_sequence()
+        .unwrap();
+    assert_eq!(default_ns.len(), 2);
+    assert_eq!(default_ns[0].as_str().unwrap(), "119.29.29.29");
+
+    let ns = dns.get("nameserver").unwrap().as_sequence().unwrap();
+    assert!(ns.len() >= 6);
+    assert!(ns.iter().any(|v| v.as_str().unwrap().contains("tls://")));
+}
+
+// ---------------------------------------------------------------------------
 // Security / resource-exhaustion tests
 // ---------------------------------------------------------------------------
 

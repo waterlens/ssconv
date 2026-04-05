@@ -2045,9 +2045,10 @@
   {
     "name": "GlobalScholar",
     "category": "Reference",
-    "highlight": false,
+    "highlight": true,
     "policy": "Proxy",
     "tags": [
+      "featured",
       "reference"
     ]
   },

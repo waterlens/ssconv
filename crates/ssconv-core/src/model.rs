@@ -572,18 +572,49 @@ pub struct ClashOptions {
     pub log_level: String,
     #[serde(default = "default_external_controller")]
     pub external_controller: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<DnsConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sniffer: Option<SnifferConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DnsConfig {
     #[serde(default = "default_true")]
     pub enable: bool,
+    #[serde(default = "default_dns_listen")]
+    pub listen: String,
+    #[serde(default)]
+    pub ipv6: bool,
+    #[serde(default)]
+    pub use_hosts: bool,
     #[serde(default = "default_enhanced_mode")]
     pub enhanced_mode: String,
+    #[serde(default = "default_default_nameservers")]
+    pub default_nameserver: Vec<String>,
     #[serde(default = "default_nameservers")]
     pub nameserver: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SnifferConfig {
+    #[serde(default = "default_true")]
+    pub enable: bool,
+    #[serde(default = "default_true")]
+    pub force_dns_mapping: bool,
+    #[serde(default)]
+    pub parse_pure_ip: bool,
+    #[serde(default = "default_true")]
+    pub override_destination: bool,
+    #[serde(default = "default_sniff")]
+    pub sniff: BTreeMap<String, SniffProtocolConfig>,
+    #[serde(default = "default_skip_domain")]
+    pub skip_domain: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SniffProtocolConfig {
+    pub ports: Vec<u16>,
 }
 
 impl Default for ClashOptions {
@@ -594,6 +625,7 @@ impl Default for ClashOptions {
             log_level: default_log_level(),
             external_controller: default_external_controller(),
             dns: None,
+            sniffer: None,
         }
     }
 }
@@ -602,8 +634,25 @@ impl Default for DnsConfig {
     fn default() -> Self {
         Self {
             enable: true,
+            listen: default_dns_listen(),
+            ipv6: false,
+            use_hosts: false,
             enhanced_mode: default_enhanced_mode(),
+            default_nameserver: default_default_nameservers(),
             nameserver: default_nameservers(),
+        }
+    }
+}
+
+impl Default for SnifferConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            force_dns_mapping: true,
+            parse_pure_ip: false,
+            override_destination: true,
+            sniff: default_sniff(),
+            skip_domain: Vec::new(),
         }
     }
 }
@@ -620,12 +669,30 @@ fn default_external_controller() -> String {
 fn default_true() -> bool {
     true
 }
+fn default_dns_listen() -> String {
+    "0.0.0.0:1053".into()
+}
 fn default_enhanced_mode() -> String {
-    "fake-ip".into()
+    "redir-host".into()
+}
+fn default_default_nameservers() -> Vec<String> {
+    vec!["119.29.29.29".into(), "223.5.5.5".into()]
 }
 fn default_nameservers() -> Vec<String> {
     vec![
-        "https://dns.alidns.com/dns-query".into(),
-        "https://doh.pub/dns-query".into(),
+        "119.29.29.29".into(),
+        "223.5.5.5".into(),
+        "tls://223.5.5.5:853".into(),
+        "tls://223.6.6.6:853".into(),
+        "tls://120.53.53.53:853".into(),
+        "tls://1.12.12.12:853".into(),
     ]
+}
+fn default_sniff() -> BTreeMap<String, SniffProtocolConfig> {
+    let mut m = BTreeMap::new();
+    m.insert("TLS".into(), SniffProtocolConfig { ports: vec![443] });
+    m
+}
+fn default_skip_domain() -> Vec<String> {
+    Vec::new()
 }

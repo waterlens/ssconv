@@ -1,0 +1,29 @@
+[Unit]
+Description=ssconv subscription converter
+Documentation=https://github.com/waterlens/ssconv
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ssconv
+Group=ssconv
+EnvironmentFile=/etc/ssconv/ssconv.env
+ExecStart=/usr/local/bin/ssconv serve $SSCONV_SERVE_ARGS
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+WorkingDirectory=/var/lib/ssconv
+CacheDirectory=ssconv
+StateDirectory=ssconv
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ssconv
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

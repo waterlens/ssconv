@@ -126,8 +126,29 @@ async fn handle_convert(
 
     match state.service.convert(req).await {
         Ok(output) => {
-            let headers = [(axum::http::header::CONTENT_TYPE, "text/yaml; charset=utf-8")];
-            (headers, output).into_response()
+            let mut resp = (
+                [(axum::http::header::CONTENT_TYPE, "text/yaml; charset=utf-8")],
+                output.body,
+            )
+                .into_response();
+
+            // Forward upstream subscription headers when present.
+            let uh = &output.upstream_headers;
+            let headers = resp.headers_mut();
+            for (name, value) in [
+                ("content-disposition", &uh.content_disposition),
+                ("profile-update-interval", &uh.profile_update_interval),
+                ("subscription-userinfo", &uh.subscription_userinfo),
+                ("profile-web-page-url", &uh.profile_web_page_url),
+            ] {
+                if let Some(v) = value
+                    && let Ok(hv) = v.parse()
+                {
+                    headers.insert(name, hv);
+                }
+            }
+
+            resp
         }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,

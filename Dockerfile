@@ -13,7 +13,7 @@ RUN apt-get update && \
 COPY --from=builder /build/target/release/ssconv /usr/local/bin/ssconv
 
 ENV RUST_LOG=ssconv=info,tower_http=info
-EXPOSE 3000
+EXPOSE 7694 7695
 
 ENTRYPOINT ["ssconv"]
-CMD ["serve", "--listen", "0.0.0.0:3000"]
+CMD ["serve", "--listen", "0.0.0.0:7694", "--with-frontend", "7695"]

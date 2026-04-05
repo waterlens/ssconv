@@ -81,7 +81,7 @@ pub enum Commands {
     /// Start the HTTP server
     Serve {
         /// Listen address
-        #[arg(short, long, default_value = "0.0.0.0:3000")]
+        #[arg(short, long, default_value = "0.0.0.0:7694")]
         listen: String,
 
         /// Cache directory
@@ -92,8 +92,8 @@ pub enum Commands {
         #[arg(long, default_value = "86400")]
         cache_ttl: u64,
 
-        /// Also serve the web frontend on this port (default: 3001)
-        #[arg(long, num_args = 0..=1, default_missing_value = "3001")]
+        /// Also serve the web frontend on this port (default: 7695)
+        #[arg(long, num_args = 0..=1, default_missing_value = "7695")]
         with_frontend: Option<u16>,
     },
 
@@ -250,13 +250,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 },
             };
 
-            let result = service.convert(request).await?;
+            let output_data = service.convert(request).await?;
 
             if let Some(output_path) = output {
-                std::fs::write(&output_path, &result)?;
+                std::fs::write(&output_path, &output_data.body)?;
                 eprintln!("written to {}", output_path.display());
             } else {
-                print!("{result}");
+                print!("{}", output_data.body);
             }
         }
 

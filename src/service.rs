@@ -11,6 +11,43 @@ const MAX_RULE_FILE_BYTES: usize = 3 * 1024 * 1024;
 /// Maximum size for a single subscription body: 4 MiB.
 const MAX_SUBSCRIPTION_BYTES: usize = 4 * 1024 * 1024;
 
+/// Subscription-related headers captured from upstream for forwarding.
+/// Merge policy: first upstream response providing each header wins.
+#[derive(Debug, Default, Clone)]
+pub struct UpstreamHeaders {
+    pub content_disposition: Option<String>,
+    pub profile_update_interval: Option<String>,
+    pub subscription_userinfo: Option<String>,
+    pub profile_web_page_url: Option<String>,
+}
+
+impl UpstreamHeaders {
+    fn merge_first_wins(&mut self, other: &UpstreamHeaders) {
+        if self.content_disposition.is_none() {
+            self.content_disposition
+                .clone_from(&other.content_disposition);
+        }
+        if self.profile_update_interval.is_none() {
+            self.profile_update_interval
+                .clone_from(&other.profile_update_interval);
+        }
+        if self.subscription_userinfo.is_none() {
+            self.subscription_userinfo
+                .clone_from(&other.subscription_userinfo);
+        }
+        if self.profile_web_page_url.is_none() {
+            self.profile_web_page_url
+                .clone_from(&other.profile_web_page_url);
+        }
+    }
+}
+
+/// Result of a full conversion: generated config body + upstream headers.
+pub struct ConvertOutput {
+    pub body: String,
+    pub upstream_headers: UpstreamHeaders,
+}
+
 /// Service layer: orchestrates fetching, caching, and core pipeline invocation.
 pub struct ConversionService {
     http_client: reqwest::Client,
@@ -40,9 +77,10 @@ impl ConversionService {
     }
 
     /// Execute a full conversion: fetch → parse → compile → generate.
-    pub async fn convert(&self, request: ConversionRequest) -> Result<String, ServiceError> {
+    pub async fn convert(&self, request: ConversionRequest) -> Result<ConvertOutput, ServiceError> {
         // 1. Fetch all subscriptions — never cached.
-        let sub_contents = self.fetch_subscriptions(&request.subscriptions).await?;
+        let (sub_contents, upstream_headers) =
+            self.fetch_subscriptions(&request.subscriptions).await?;
 
         // 2. Fetch inline rule-sets — cached.
         let rule_set_contents = self.fetch_inline_rule_sets(&request.rule_sets).await?;
@@ -54,19 +92,74 @@ impl ConversionService {
             rule_set_contents,
         };
 
-        ssconv_core::pipeline::convert(input).map_err(ServiceError::from)
+        let body = ssconv_core::pipeline::convert(input).map_err(ServiceError::from)?;
+        Ok(ConvertOutput {
+            body,
+            upstream_headers,
+        })
     }
 
     /// Fetch subscriptions. These are always fetched fresh — never cached.
-    async fn fetch_subscriptions(&self, urls: &[String]) -> Result<Vec<String>, ServiceError> {
+    /// Captures upstream headers using first-wins merge across all responses.
+    async fn fetch_subscriptions(
+        &self,
+        urls: &[String],
+    ) -> Result<(Vec<String>, UpstreamHeaders), ServiceError> {
         let mut contents = Vec::with_capacity(urls.len());
+        let mut merged = UpstreamHeaders::default();
         for url in urls {
-            let content = self
-                .fetch_remote_limited(url, MAX_SUBSCRIPTION_BYTES)
-                .await?;
+            let (content, headers) = self.fetch_subscription(url).await?;
+            merged.merge_first_wins(&headers);
             contents.push(content);
         }
-        Ok(contents)
+        Ok((contents, merged))
+    }
+
+    /// Fetch a single subscription: body + upstream headers.
+    async fn fetch_subscription(
+        &self,
+        url: &str,
+    ) -> Result<(String, UpstreamHeaders), ServiceError> {
+        tracing::info!("fetching subscription: {url}");
+        let resp = self
+            .http_client
+            .get(url)
+            .header("User-Agent", "ssconv/0.1")
+            .send()
+            .await
+            .map_err(|e| ServiceError(format!("http request failed for {url}: {e}")))?;
+
+        if !resp.status().is_success() {
+            return Err(ServiceError(format!("http {} for {url}", resp.status())));
+        }
+
+        // Capture upstream headers before consuming the body.
+        let upstream = extract_upstream_headers(&resp);
+
+        if let Some(len) = resp.content_length()
+            && len as usize > MAX_SUBSCRIPTION_BYTES
+        {
+            return Err(ServiceError(format!(
+                "response too large ({len} bytes > {MAX_SUBSCRIPTION_BYTES} bytes): {url}"
+            )));
+        }
+
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ServiceError(format!("reading response body from {url}: {e}")))?;
+
+        if bytes.len() > MAX_SUBSCRIPTION_BYTES {
+            return Err(ServiceError(format!(
+                "subscription too large ({} bytes > {MAX_SUBSCRIPTION_BYTES} bytes): {url}",
+                bytes.len()
+            )));
+        }
+
+        let content = String::from_utf8(bytes.to_vec())
+            .map_err(|e| ServiceError(format!("response is not valid UTF-8 from {url}: {e}")))?;
+
+        Ok((content, upstream))
     }
 
     /// Fetch inline rule-sets with cache + stale fallback + size enforcement.
@@ -171,5 +264,19 @@ impl ConversionService {
 
         String::from_utf8(bytes.to_vec())
             .map_err(|e| ServiceError(format!("response is not valid UTF-8 from {url}: {e}")))
+    }
+}
+
+/// Extract subscription-related headers from an upstream response.
+fn extract_upstream_headers(resp: &reqwest::Response) -> UpstreamHeaders {
+    let h = resp.headers();
+    let get = |name: &str| -> Option<String> {
+        h.get(name).and_then(|v| v.to_str().ok()).map(String::from)
+    };
+    UpstreamHeaders {
+        content_disposition: get("content-disposition"),
+        profile_update_interval: get("profile-update-interval"),
+        subscription_userinfo: get("subscription-userinfo"),
+        profile_web_page_url: get("profile-web-page-url"),
     }
 }

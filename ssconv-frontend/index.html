@@ -134,7 +134,7 @@ input:focus,select:focus{border-color:var(--accent)}
       <div class="fr">
         <label>Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="inline">Inline</option></select>
       </div>
-      <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:3000" value="http://127.0.0.1:3000"></div>
+      <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694" value="http://127.0.0.1:7694"></div>
       <div class="fnote" id="familyNote"></div>
     </div>
     <div class="panel">
@@ -146,6 +146,57 @@ input:focus,select:focus{border-color:var(--accent)}
 
 <script>
 let allRules=[], selected=new Map(), activeCat='All';
+const STATE_KEY='ssconv-state-v1';
+
+const DEFAULT_SELECTED=[
+  'AdvertisingLite','Hijacking',
+  'OpenAI','Claude','Gemini',
+  'Google','Apple','Microsoft','GitHub','Cloudflare',
+  'GlobalMedia',
+  'Steam','Epic','Xbox','PlayStation',
+  'GlobalScholar',
+  'GeoSite CN','GeoIP CN',
+];
+
+function seedDefaults(){
+  DEFAULT_SELECTED.forEach(name=>{
+    const m=allRules.find(r=>r.name===name);
+    if(m)selected.set(name,{policy:m.policy||'Proxy',preset:m.preset||null});
+  });
+}
+
+function persistState(){
+  const state={
+    activeCat,
+    sourceFamily:$('#sourceFamily').val(),
+    finalPolicy:$('#finalPolicy').val(),
+    mode:$('#mode').val(),
+    backendUrl:$('#backendUrl').val(),
+    subUrl:$('#subUrl').val(),
+    selected:Array.from(selected.entries())
+  };
+  try{localStorage.setItem(STATE_KEY,JSON.stringify(state))}catch{}
+}
+
+function restoreState(){
+  let raw;
+  try{raw=localStorage.getItem(STATE_KEY)}catch{}
+  if(!raw)return false;
+  try{
+    const s=JSON.parse(raw);
+    if(typeof s.activeCat==='string')activeCat=s.activeCat;
+    if(typeof s.sourceFamily==='string')$('#sourceFamily').val(s.sourceFamily);
+    if(typeof s.finalPolicy==='string')$('#finalPolicy').val(s.finalPolicy);
+    if(typeof s.mode==='string')$('#mode').val(s.mode);
+    if(typeof s.backendUrl==='string')$('#backendUrl').val(s.backendUrl);
+    if(typeof s.subUrl==='string')$('#subUrl').val(s.subUrl);
+    if(Array.isArray(s.selected)){
+      const valid=new Set(allRules.map(r=>r.name));
+      selected=new Map(s.selected.filter(([name,v])=>valid.has(name)&&v&&typeof v.policy==='string'));
+    }
+    return true;
+  }catch{return false}
+}
 
 const POLICY_TIPS={
   'Proxy':'Route through proxy server',
@@ -169,7 +220,7 @@ const CAT_TIPS={
   'Misc':'Other services not fitting a specific category',
 };
 
-$.getJSON('rulesets.json').done(d=>{allRules=d}).always(()=>{buildTabs();render();updateNote();bindEvents()});
+$.getJSON('rulesets.json').done(d=>{allRules=d;if(!restoreState())seedDefaults()}).always(()=>{buildTabs();render();updateNote();bindEvents();gen()});
 
 // Theme
 function setTheme(t){$('html').attr('data-theme',t);$('#themeToggle').text(t==='light'?'Dark':'Light');localStorage.setItem('ssconv-theme',t)}
@@ -184,7 +235,7 @@ function buildTabs(){
     const tip=CAT_TIPS[c]||c;
     $('<div>',{class:'cat-tab'+(c===activeCat?' active':''),title:tip})
       .html(esc(c)+'<span class="cnt">'+n+'</span>')
-      .on('click',()=>{activeCat=c;buildTabs();render()})
+      .on('click',()=>{activeCat=c;buildTabs();render();persistState()})
       .appendTo($t);
   });
 }
@@ -281,7 +332,7 @@ function updateNote(){
 // Output
 function opts(){
   const prefix=$('#sourceFamily').val();
-  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',subUrl:$('#subUrl').val().trim(),base:$('#backendUrl').val().trim()||'http://127.0.0.1:3000',finalPolicy:$('#finalPolicy').val()};
+  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',subUrl:$('#subUrl').val().trim(),base:$('#backendUrl').val().trim()||'http://127.0.0.1:7694',finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){
@@ -334,6 +385,7 @@ async function encodeQ(req){
 }
 
 async function gen(){
+  persistState();
   const $o=$('#out');
   if(!$('#subUrl').val().trim()&&!selected.size){$o.html('<p class="empty">Select rule sets and enter a subscription URL to generate output.</p>');return}
   const simple=buildSimpleUrl(),cli=buildCli();

@@ -23,17 +23,71 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         &opts.external_controller,
     );
 
-    // DNS
-    if let Some(dns) = &opts.dns {
+    // Sniffer (always emitted with defaults)
+    {
+        let sniffer = opts.sniffer.as_ref().cloned().unwrap_or_default();
+        let mut sniffer_map = Mapping::new();
+        insert_bool(&mut sniffer_map, "enable", sniffer.enable);
+        insert_bool(
+            &mut sniffer_map,
+            "force-dns-mapping",
+            sniffer.force_dns_mapping,
+        );
+        insert_bool(&mut sniffer_map, "parse-pure-ip", sniffer.parse_pure_ip);
+        insert_bool(
+            &mut sniffer_map,
+            "override-destination",
+            sniffer.override_destination,
+        );
+
+        let mut sniff_map = Mapping::new();
+        for (proto, cfg) in &sniffer.sniff {
+            let mut proto_map = Mapping::new();
+            let ports: Vec<Value> = cfg.ports.iter().map(|&p| Value::Number(p.into())).collect();
+            proto_map.insert(Value::String("ports".into()), Value::Sequence(ports));
+            sniff_map.insert(Value::String(proto.clone()), Value::Mapping(proto_map));
+        }
+        sniffer_map.insert(Value::String("sniff".into()), Value::Mapping(sniff_map));
+
+        if !sniffer.skip_domain.is_empty() {
+            let skip: Vec<Value> = sniffer
+                .skip_domain
+                .iter()
+                .map(|s| Value::String(s.clone()))
+                .collect();
+            sniffer_map.insert(Value::String("skip-domain".into()), Value::Sequence(skip));
+        }
+
+        config.insert(Value::String("sniffer".into()), Value::Mapping(sniffer_map));
+    }
+
+    // DNS (always emitted with defaults)
+    {
+        let dns = opts.dns.as_ref().cloned().unwrap_or_default();
         let mut dns_map = Mapping::new();
         insert_bool(&mut dns_map, "enable", dns.enable);
+        insert_str_val(&mut dns_map, "listen", &dns.listen);
+        insert_bool(&mut dns_map, "ipv6", dns.ipv6);
+        insert_bool(&mut dns_map, "use-hosts", dns.use_hosts);
         insert_str_val(&mut dns_map, "enhanced-mode", &dns.enhanced_mode);
+
+        let default_ns: Vec<Value> = dns
+            .default_nameserver
+            .iter()
+            .map(|s| Value::String(s.clone()))
+            .collect();
+        dns_map.insert(
+            Value::String("default-nameserver".into()),
+            Value::Sequence(default_ns),
+        );
+
         let ns: Vec<Value> = dns
             .nameserver
             .iter()
             .map(|s| Value::String(s.clone()))
             .collect();
         dns_map.insert(Value::String("nameserver".into()), Value::Sequence(ns));
+
         config.insert(Value::String("dns".into()), Value::Mapping(dns_map));
     }
 

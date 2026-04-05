@@ -108,10 +108,10 @@ ssconv convert --sub "https://example.com/sub" --port 7891
 
 ```bash
 # Start the server
-ssconv serve --listen 0.0.0.0:3000
+ssconv serve --listen 0.0.0.0:7694
 
 # Or with custom cache settings
-ssconv serve --listen 0.0.0.0:3000 --cache-ttl 3600
+ssconv serve --listen 0.0.0.0:7694 --cache-ttl 3600
 ```
 
 ### Cache Management
@@ -364,20 +364,127 @@ through these exports.
   length and the decompressed payload size are bounded. Oversized payloads are
   rejected before full decompression.
 
+## Linux Server Deployment
+
+### Quick Install
+
+```bash
+# Install latest version
+curl -fsSL https://raw.githubusercontent.com/waterlens/ssconv/main/scripts/install.sh | sudo bash
+```
+
+### Install Script
+
+The install script handles binary installation, systemd service setup, user
+creation, and directory provisioning.
+
+```bash
+# Download the script first if you prefer to inspect it
+curl -fsSL -o install.sh https://raw.githubusercontent.com/waterlens/ssconv/main/scripts/install.sh
+
+# Install latest version
+sudo bash install.sh install
+
+# Install a specific version
+sudo bash install.sh install -v v0.2.0
+
+# Install from a local archive or binary
+sudo bash install.sh install -f ./ssconv-linux-amd64.tar.gz
+
+# Upgrade to the latest version
+sudo bash install.sh upgrade
+
+# Check installed vs latest version
+bash install.sh check
+
+# Uninstall everything (prompts for confirmation)
+sudo bash install.sh uninstall
+
+# Skip confirmation prompts
+sudo bash install.sh uninstall -y
+
+# Install binary only, no systemd service
+sudo bash install.sh install --no-systemd
+
+# Full help
+bash install.sh help
+```
+
+### Installed Layout
+
+| Path | Purpose |
+|------|---------|
+| `/usr/local/bin/ssconv` | Binary |
+| `/etc/ssconv/ssconv.env` | Service configuration (environment file) |
+| `/var/lib/ssconv/` | Data directory (cache, working dir) |
+| `/etc/systemd/system/ssconv.service` | systemd unit file |
+
+A dedicated `ssconv` system user is created to run the service.
+
+### Configuration
+
+Edit `/etc/ssconv/ssconv.env` to configure the service:
+
+```bash
+# Default content:
+SSCONV_SERVE_ARGS="--listen 0.0.0.0:7694 --cache-dir /var/lib/ssconv/cache --with-frontend 7695"
+```
+
+The `SSCONV_SERVE_ARGS` variable is passed to `ssconv serve`. See `ssconv serve
+--help` for all available options. After editing, restart the service:
+
+```bash
+sudo systemctl restart ssconv
+```
+
+The config file is preserved across upgrades — only created on first install.
+
+### systemd Management
+
+```bash
+# Start / stop / restart
+sudo systemctl start ssconv
+sudo systemctl stop ssconv
+sudo systemctl restart ssconv
+
+# Enable at boot (done automatically by installer)
+sudo systemctl enable ssconv
+
+# Check status
+systemctl status ssconv
+
+# View logs
+journalctl -u ssconv -f          # follow live
+journalctl -u ssconv --since today
+journalctl -u ssconv -n 100      # last 100 lines
+```
+
+### Release Artifacts
+
+Each release publishes pre-built binaries for Linux:
+
+| Artifact | Target |
+|----------|--------|
+| `ssconv-linux-amd64.tar.gz` | x86_64 |
+| `ssconv-linux-arm64.tar.gz` | aarch64 |
+
+Artifacts are attached to [GitHub Releases](../../releases) along with a
+`checksums.txt` file containing SHA-256 hashes.
+
 ## Docker
 
 ```bash
 # Build
 docker build -t ssconv .
 
-# Run server
-docker run -p 3000:3000 ssconv
+# Run server (API on 7694, frontend on 7695)
+docker run -p 7694:7694 -p 7695:7695 ssconv
 
 # Run CLI command
 docker run --rm ssconv convert --sub "https://example.com/sub"
 
 # With persistent cache
-docker run -p 3000:3000 -v ssconv-cache:/root/.cache/ssconv ssconv
+docker run -p 7694:7694 -p 7695:7695 -v ssconv-cache:/root/.cache/ssconv ssconv
 ```
 
 ## Supported Proxy Protocols

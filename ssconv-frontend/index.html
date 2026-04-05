@@ -134,7 +134,7 @@ input:focus,select:focus{border-color:var(--accent)}
       <div class="fr">
         <label>Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="inline">Inline</option></select>
       </div>
-      <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694" value="http://127.0.0.1:7694"></div>
+      <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694"></div>
       <div class="fnote" id="familyNote"></div>
     </div>
     <div class="panel">
@@ -147,6 +147,21 @@ input:focus,select:focus{border-color:var(--accent)}
 <script>
 let allRules=[], selected=new Map(), activeCat='All';
 const STATE_KEY='ssconv-state-v1';
+
+const DEFAULT_BACKEND='http://127.0.0.1:7694';
+
+function resolveBackendUrl(){
+  // 1. Origin auto-detect (only over http/https, not file://)
+  const proto=window.location.protocol;
+  if(proto==='http:'||proto==='https:')return window.location.origin;
+  // 2. Previously saved value
+  try{
+    const raw=localStorage.getItem(STATE_KEY);
+    if(raw){const s=JSON.parse(raw);if(typeof s.backendUrl==='string'&&s.backendUrl)return s.backendUrl}
+  }catch{}
+  // 3. Hardcoded fallback
+  return DEFAULT_BACKEND;
+}
 
 const DEFAULT_SELECTED=[
   'AdvertisingLite','Hijacking',
@@ -220,7 +235,14 @@ const CAT_TIPS={
   'Misc':'Other services not fitting a specific category',
 };
 
-$.getJSON('rulesets.json').done(d=>{allRules=d;if(!restoreState())seedDefaults()}).always(()=>{buildTabs();render();updateNote();bindEvents();gen()});
+$.getJSON('rulesets.json').done(d=>{
+  allRules=d;
+  if(!restoreState())seedDefaults();
+  // Backend URL: origin-detect (http/https) takes priority over saved value
+  const proto=window.location.protocol;
+  if(proto==='http:'||proto==='https:')$('#backendUrl').val(window.location.origin);
+  else if(!$('#backendUrl').val())$('#backendUrl').val(resolveBackendUrl());
+}).always(()=>{buildTabs();render();updateNote();bindEvents();gen()});
 
 // Theme
 function setTheme(t){$('html').attr('data-theme',t);$('#themeToggle').text(t==='light'?'Dark':'Light');localStorage.setItem('ssconv-theme',t)}
@@ -332,7 +354,7 @@ function updateNote(){
 // Output
 function opts(){
   const prefix=$('#sourceFamily').val();
-  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',subUrl:$('#subUrl').val().trim(),base:$('#backendUrl').val().trim()||'http://127.0.0.1:7694',finalPolicy:$('#finalPolicy').val()};
+  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',subUrl:$('#subUrl').val().trim(),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){

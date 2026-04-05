@@ -21,9 +21,19 @@ const FRONTEND_RULESETS: &str = include_str!("../ssconv-frontend/rulesets.json")
 /// Maximum number of concurrent conversions in HTTP serve mode.
 const MAX_CONCURRENT_CONVERSIONS: usize = 2;
 
+/// Maximum number of subscription URLs allowed per request.
+const MAX_SUBSCRIPTIONS_PER_REQUEST: usize = 3;
+
+/// Maximum number of rule sets allowed per request.
+const MAX_RULE_SETS_PER_REQUEST: usize = 100;
+
+/// Maximum number of concurrent `/encode` requests.
+const MAX_CONCURRENT_ENCODES: usize = 2;
+
 struct AppState {
     service: ConversionService,
     convert_semaphore: Semaphore,
+    encode_semaphore: Semaphore,
 }
 
 pub async fn serve(
@@ -43,6 +53,7 @@ pub async fn serve(
     let state = Arc::new(AppState {
         service: ConversionService::new(client, cache),
         convert_semaphore: Semaphore::new(MAX_CONCURRENT_CONVERSIONS),
+        encode_semaphore: Semaphore::new(MAX_CONCURRENT_ENCODES),
     });
 
     let app = Router::new()
@@ -79,6 +90,28 @@ async fn handle_convert(
             .into_response();
     }
 
+    if req.subscriptions.len() > MAX_SUBSCRIPTIONS_PER_REQUEST {
+        return (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "too many subscriptions ({}, max {MAX_SUBSCRIPTIONS_PER_REQUEST})",
+                req.subscriptions.len()
+            ),
+        )
+            .into_response();
+    }
+
+    if req.rule_sets.len() > MAX_RULE_SETS_PER_REQUEST {
+        return (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "too many rule sets ({}, max {MAX_RULE_SETS_PER_REQUEST})",
+                req.rule_sets.len()
+            ),
+        )
+            .into_response();
+    }
+
     // Acquire conversion permit — at most MAX_CONCURRENT_CONVERSIONS at once.
     let _permit = match state.convert_semaphore.acquire().await {
         Ok(permit) => permit,
@@ -109,7 +142,21 @@ async fn handle_health() -> &'static str {
 }
 
 /// Encode a ConversionRequest from query params into a compact `q` value.
-async fn handle_encode(Query(params): Query<Vec<(String, String)>>) -> Response {
+async fn handle_encode(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<Vec<(String, String)>>,
+) -> Response {
+    let _permit = match state.encode_semaphore.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "encode concurrency limit closed",
+            )
+                .into_response();
+        }
+    };
+
     let req = match request::parse_from_query_pairs(&params) {
         Ok(r) => r,
         Err(e) => {

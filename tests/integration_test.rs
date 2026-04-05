@@ -1,6 +1,9 @@
 use ssconv_core::model::*;
 use ssconv_core::pipeline::{PipelineInput, convert};
-use ssconv_core::request::{ConversionRequest, OutputTarget, decode_request, encode_request};
+use ssconv_core::request::{
+    ConversionRequest, MAX_DECOMPRESSED_Q_LEN, MAX_ENCODED_Q_LEN, OutputTarget, decode_request,
+    encode_request,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -830,4 +833,81 @@ fn test_large_rule_set_parses_fine_in_core() {
     let rules =
         ssconv_core::rule::parse_rule_set(&large_yaml, &RuleBehavior::Domain, "Proxy").unwrap();
     assert_eq!(rules.len(), 200);
+}
+
+// ---------------------------------------------------------------------------
+// Security / resource-exhaustion tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_decode_rejects_oversized_encoded_q() {
+    let oversized = "A".repeat(MAX_ENCODED_Q_LEN + 1);
+    let result = decode_request(&oversized);
+    assert!(result.is_err());
+    let err = result.unwrap_err().to_string();
+    assert!(
+        err.contains("too large"),
+        "error should mention size limit: {err}"
+    );
+}
+
+#[test]
+fn test_decode_rejects_decompression_bomb() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use flate2::Compression;
+    use flate2::write::DeflateEncoder;
+    use std::io::Write;
+
+    // Build a JSON payload larger than MAX_DECOMPRESSED_Q_LEN.
+    // Use a long repeated subscription URL so the JSON itself is large but
+    // compresses very well (fitting within MAX_ENCODED_Q_LEN).
+    let padding = "x".repeat(MAX_DECOMPRESSED_Q_LEN);
+    let big_json = format!(
+        r#"{{"target":"clash","subscriptions":["{}"],"rule_sets":[],"final_policy":"DIRECT","proxy_groups":[],"clash_options":{{}}}}"#,
+        padding
+    );
+    assert!(big_json.len() > MAX_DECOMPRESSED_Q_LEN);
+
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(big_json.as_bytes()).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let encoded = base64::Engine::encode(&URL_SAFE_NO_PAD, &compressed);
+
+    // The compressed form should be small enough to pass the encoded-length check
+    assert!(
+        encoded.len() <= MAX_ENCODED_Q_LEN,
+        "test setup: compressed payload should fit within encoded limit"
+    );
+
+    let result = decode_request(&encoded);
+    assert!(result.is_err());
+    let err = result.unwrap_err().to_string();
+    assert!(
+        err.contains("too large"),
+        "error should mention decompressed size limit: {err}"
+    );
+}
+
+#[test]
+fn test_decode_normal_request_still_works() {
+    // Sanity check: a normal-sized request must still decode fine
+    let req = ConversionRequest {
+        target: OutputTarget::Clash,
+        subscriptions: vec!["https://example.com/sub".into()],
+        proxy_groups: vec![],
+        rule_sets: vec![
+            RuleSetSource {
+                source: "geosite:google".into(),
+                policy: "Proxy".into(),
+                behavior: RuleBehavior::Domain,
+                inline: false,
+            };
+            50
+        ],
+        final_policy: "Proxy".into(),
+        clash_options: ClashOptions::default(),
+    };
+    let encoded = encode_request(&req).unwrap();
+    let decoded = decode_request(&encoded).unwrap();
+    assert_eq!(decoded.rule_sets.len(), 50);
 }

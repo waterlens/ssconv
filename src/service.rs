@@ -6,7 +6,10 @@ use ssconv_core::rule;
 use std::sync::Arc;
 
 /// Maximum size for a single fetched rule file: 3 MiB.
-const MAX_FILE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_RULE_FILE_BYTES: usize = 3 * 1024 * 1024;
+
+/// Maximum size for a single subscription body: 4 MiB.
+const MAX_SUBSCRIPTION_BYTES: usize = 4 * 1024 * 1024;
 
 /// Service layer: orchestrates fetching, caching, and core pipeline invocation.
 pub struct ConversionService {
@@ -58,7 +61,9 @@ impl ConversionService {
     async fn fetch_subscriptions(&self, urls: &[String]) -> Result<Vec<String>, ServiceError> {
         let mut contents = Vec::with_capacity(urls.len());
         for url in urls {
-            let content = self.fetch_remote_limited(url, MAX_FILE_BYTES).await?;
+            let content = self
+                .fetch_remote_limited(url, MAX_SUBSCRIPTION_BYTES)
+                .await?;
             contents.push(content);
         }
         Ok(contents)
@@ -104,7 +109,7 @@ impl ConversionService {
             return Ok(entry.content);
         }
 
-        match self.fetch_remote_limited(url, MAX_FILE_BYTES).await {
+        match self.fetch_remote_limited(url, MAX_RULE_FILE_BYTES).await {
             Ok(content) => {
                 if let Err(e) = self.cache.set(url, &content) {
                     tracing::warn!("failed to cache {url}: {e}");
@@ -143,12 +148,12 @@ impl ConversionService {
         }
 
         // Early reject if Content-Length exceeds limit
-        if let Some(len) = resp.content_length() {
-            if len as usize > max_bytes {
-                return Err(ServiceError(format!(
-                    "rule file too large ({len} bytes > {max_bytes} bytes): {url}"
-                )));
-            }
+        if let Some(len) = resp.content_length()
+            && len as usize > max_bytes
+        {
+            return Err(ServiceError(format!(
+                "response too large ({len} bytes > {max_bytes} bytes): {url}"
+            )));
         }
 
         // Stream body with size cap

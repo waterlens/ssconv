@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
+/// Maximum length of the encoded `q` parameter (base64url string): 64 KiB.
+pub const MAX_ENCODED_Q_LEN: usize = 64 * 1024;
+
+/// Maximum decompressed JSON size from a `q` parameter: 512 KiB.
+pub const MAX_DECOMPRESSED_Q_LEN: usize = 512 * 1024;
+
 // ---------------------------------------------------------------------------
 // Conversion request — the full semantics of one conversion
 // ---------------------------------------------------------------------------
@@ -117,15 +123,40 @@ pub fn encode_request(req: &ConversionRequest) -> Result<String> {
 }
 
 /// Decode a compact `q` parameter value back into a ConversionRequest.
+///
+/// Enforces two size limits to prevent compression-bomb attacks:
+/// 1. The encoded string must not exceed [`MAX_ENCODED_Q_LEN`] bytes.
+/// 2. The decompressed JSON must not exceed [`MAX_DECOMPRESSED_Q_LEN`] bytes.
 pub fn decode_request(encoded: &str) -> Result<ConversionRequest> {
+    if encoded.len() > MAX_ENCODED_Q_LEN {
+        return Err(SsconvError::InvalidRequest(format!(
+            "encoded q parameter too large ({} bytes, max {MAX_ENCODED_Q_LEN})",
+            encoded.len()
+        )));
+    }
+
     let compressed = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|e| SsconvError::Encoding(format!("base64url: {e}")))?;
-    let mut decoder = DeflateDecoder::new(&compressed[..]);
-    let mut json = String::new();
-    decoder
-        .read_to_string(&mut json)
+
+    // Use Take to bound decompression — read at most MAX_DECOMPRESSED_Q_LEN + 1
+    // bytes so we can detect overflow without unbounded allocation.
+    let decoder = DeflateDecoder::new(&compressed[..]);
+    let mut limited = decoder.take(MAX_DECOMPRESSED_Q_LEN as u64 + 1);
+    let mut json_bytes = Vec::new();
+    limited
+        .read_to_end(&mut json_bytes)
         .map_err(|e| SsconvError::Encoding(format!("inflate: {e}")))?;
+
+    if json_bytes.len() > MAX_DECOMPRESSED_Q_LEN {
+        return Err(SsconvError::InvalidRequest(format!(
+            "decompressed q payload too large (>{MAX_DECOMPRESSED_Q_LEN} bytes)"
+        )));
+    }
+
+    let json = String::from_utf8(json_bytes)
+        .map_err(|e| SsconvError::Encoding(format!("inflate produced invalid UTF-8: {e}")))?;
+
     serde_json::from_str(&json).map_err(|e| SsconvError::Encoding(format!("json decode: {e}")))
 }
 

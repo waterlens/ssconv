@@ -23,4 +23,5 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 
 [dev-dependencies]
 base64 = "0.22"
+flate2 = "1"
 tempfile = "3"

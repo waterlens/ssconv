@@ -345,12 +345,24 @@ through these exports.
 | Limit | Default | Scope |
 |-------|---------|-------|
 | Max cache size | 128 MiB | Total on-disk rule cache |
-| Max single rule file | 2 MiB | Per fetched rule file |
+| Max single rule file | 3 MiB | Per fetched rule file |
+| Max subscription body | 4 MiB | Per fetched subscription |
+| Subscriptions per request | 3 | Maximum subscription URLs in one request |
+| Rule sets per request | 100 | Maximum rule-set sources in one request |
+| Encoded `q` parameter | 64 KiB | Maximum base64url-encoded `q` string length |
+| Decompressed `q` payload | 512 KiB | Maximum inflated JSON size from `q` parameter |
 | HTTP conversion concurrency | 2 | Concurrent conversions in `serve` mode |
+| HTTP encode concurrency | 2 | Concurrent `/encode` requests in `serve` mode |
 
 - In HTTP serve mode, at most **2 conversions** run concurrently. Additional
   requests wait until a slot is available.
+- The `/encode` endpoint is separately rate-limited to **2 concurrent requests**.
 - Subscription content is **never cached** — always fetched fresh.
+- Requests exceeding per-request fanout limits (subscription count, rule-set
+  count) are rejected immediately with a 400 error.
+- The `q` parameter is protected against compression bombs: both the encoded
+  length and the decompressed payload size are bounded. Oversized payloads are
+  rejected before full decompression.
 
 ## Docker
 

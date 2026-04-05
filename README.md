@@ -97,13 +97,6 @@ ssconv convert \
   --inline-rules \
   --final-policy DIRECT
 
-# With group icons
-ssconv convert \
-  --sub "https://example.com/sub" \
-  --rule "Clash:Apple>Proxy" \
-  --icon-style color \
-  --final-policy DIRECT
-
 # Output to file
 ssconv convert --sub "https://example.com/sub" -o config.yaml
 
@@ -151,7 +144,6 @@ GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy,geoip:cn>DIRE
 | `final`   | Fallback policy (default: `DIRECT`) | `Proxy` |
 | `groups`  | Proxy groups in `name:type` format, comma-separated | `Proxy:select,Auto:url-test` |
 | `inline`  | Inline rules instead of rule-providers (`true`/`false`) | `true` |
-| `icon_style` | Icon style for group icons: `color`, `mini`, `qure` | `color` |
 | `port`    | Clash mixed-port | `7891` |
 
 #### Full Mode (compressed JSON blob)
@@ -295,18 +287,6 @@ Examples:
   fetched, parsed, and compiled directly into the `rules` section of the output.
   Required for AdGuard sources. Use for self-contained configs.
 
-### Group Icons
-
-Proxy groups can optionally include icon URLs. Icons are resolved using
-[blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)
-icon assets.
-
-- **Icon styles**: `color` (default), `mini`, `qure` — set via `--icon-style`
-  or `icon_style` in `clash_options`
-- **Resolution order**: explicit `icon` field on group > inferred from group
-  name > no icon
-- **Fallback**: If no icon matches, the group is emitted without an `icon`
-  field. Conversion never fails due to missing icons.
 
 ### Caching & Fallback
 

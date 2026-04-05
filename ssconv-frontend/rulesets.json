@@ -1,2675 +1,4093 @@
 [
   {
     "name": "Adobe",
-    "category": "Global",
+    "category": "Misc",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "misc"
+    ]
   },
   {
     "name": "Advertising",
-    "category": "Ad Blocking",
+    "category": "Ads",
     "highlight": true,
-    "policy": "REJECT"
+    "policy": "REJECT",
+    "tags": [
+      "ads",
+      "featured",
+      "privacy"
+    ]
   },
   {
     "name": "AdvertisingLite",
-    "category": "Ad Blocking",
+    "category": "Ads",
     "highlight": true,
-    "policy": "REJECT"
+    "policy": "REJECT",
+    "tags": [
+      "ads",
+      "featured",
+      "privacy"
+    ]
   },
   {
     "name": "Amazon",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "amazon",
+      "big-tech",
+      "featured"
+    ]
   },
   {
     "name": "Apple",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech",
+      "featured"
+    ]
   },
   {
     "name": "AppStore",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech",
+      "featured"
+    ]
   },
   {
     "name": "Bahamut",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Blizzard",
     "category": "Gaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "gaming"
+    ]
   },
   {
     "name": "China",
     "category": "Domestic",
     "highlight": true,
-    "policy": "DIRECT"
-  },
-  {
-    "name": "ChinaIPs",
-    "category": "Domestic",
-    "highlight": true,
-    "policy": "DIRECT"
-  },
-  {
-    "name": "ChinaIPsBGP",
-    "category": "Domestic",
-    "highlight": true,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic",
+      "featured"
+    ]
   },
   {
     "name": "ChinaMax",
     "category": "Domestic",
     "highlight": true,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic",
+      "featured"
+    ]
   },
   {
     "name": "ChinaMedia",
     "category": "Domestic",
     "highlight": true,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic",
+      "featured"
+    ]
   },
   {
     "name": "ChinaNoMedia",
     "category": "Domestic",
     "highlight": true,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic",
+      "featured"
+    ]
   },
   {
     "name": "Claude",
-    "category": "Global",
+    "category": "AI",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "ai",
+      "featured"
+    ]
   },
   {
     "name": "Cloudflare",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "featured",
+      "infrastructure"
+    ]
   },
   {
     "name": "Copilot",
-    "category": "Microsoft",
+    "category": "AI",
     "highlight": true,
-    "policy": "Proxy"
-  },
-  {
-    "name": "Direct",
-    "category": "Ad Blocking",
-    "highlight": true,
-    "policy": "DIRECT"
+    "policy": "Proxy",
+    "tags": [
+      "ai",
+      "featured",
+      "microsoft"
+    ]
   },
   {
     "name": "Discord",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "messaging"
+    ]
   },
   {
     "name": "Disney",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Docker",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "featured",
+      "infrastructure"
+    ]
   },
   {
     "name": "Epic",
     "category": "Gaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "gaming"
+    ]
   },
   {
     "name": "Facebook",
-    "category": "Global",
+    "category": "Social",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "meta",
+      "social"
+    ]
   },
   {
     "name": "Gemini",
-    "category": "Global",
+    "category": "AI",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "ai",
+      "featured",
+      "google"
+    ]
   },
   {
     "name": "GeoIP CN",
     "category": "Domestic",
     "highlight": true,
     "preset": "geoip:cn",
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "domestic",
+      "featured"
+    ]
   },
   {
     "name": "GeoSite CN",
     "category": "Domestic",
     "highlight": true,
     "preset": "geosite:cn",
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "domestic",
+      "featured"
+    ]
   },
   {
     "name": "GitHub",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": true,
-    "policy": "Proxy"
-  },
-  {
-    "name": "Global",
-    "category": "Global",
-    "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "featured",
+      "infrastructure",
+      "microsoft"
+    ]
   },
   {
     "name": "GlobalMedia",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "streaming"
+    ]
   },
   {
     "name": "Google",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "featured",
+      "google"
+    ]
   },
   {
     "name": "GovCN",
     "category": "Domestic",
     "highlight": true,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic",
+      "featured"
+    ]
   },
   {
     "name": "HBO",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "HoYoverse",
     "category": "Gaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "gaming"
+    ]
   },
   {
     "name": "Hulu",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "iCloud",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech",
+      "featured"
+    ]
   },
   {
     "name": "Instagram",
-    "category": "Global",
+    "category": "Social",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "meta",
+      "social"
+    ]
   },
   {
     "name": "Line",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "messaging"
+    ]
   },
   {
     "name": "LinkedIn",
-    "category": "Global",
+    "category": "Social",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "social"
+    ]
   },
   {
     "name": "Microsoft",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "featured",
+      "microsoft"
+    ]
   },
   {
     "name": "Netflix",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Nintendo",
     "category": "Gaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "gaming"
+    ]
   },
   {
     "name": "Notion",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "featured",
+      "infrastructure"
+    ]
   },
   {
     "name": "OneDrive",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "featured",
+      "microsoft"
+    ]
   },
   {
     "name": "OpenAI",
-    "category": "Global",
+    "category": "AI",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "ai",
+      "featured"
+    ]
   },
   {
     "name": "PayPal",
-    "category": "Global",
+    "category": "Finance",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "finance"
+    ]
   },
   {
     "name": "Pinterest",
-    "category": "Global",
+    "category": "Social",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "social"
+    ]
   },
   {
     "name": "PlayStation",
     "category": "Gaming",
     "highlight": true,
-    "policy": "Proxy"
-  },
-  {
-    "name": "Proxy",
-    "category": "Global",
-    "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "gaming"
+    ]
   },
   {
     "name": "Reddit",
-    "category": "Global",
+    "category": "Social",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "social"
+    ]
   },
   {
     "name": "Slack",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "messaging"
+    ]
   },
   {
     "name": "Spotify",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "Steam",
     "category": "Gaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "gaming"
+    ]
   },
   {
     "name": "Telegram",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "messaging"
+    ]
   },
   {
     "name": "TikTok",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Twitch",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Twitter",
-    "category": "Global",
+    "category": "Social",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "social"
+    ]
   },
   {
     "name": "Whatsapp",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "messaging",
+      "meta"
+    ]
   },
   {
     "name": "Wikipedia",
-    "category": "Global",
+    "category": "Reference",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "reference"
+    ]
   },
   {
     "name": "Xbox",
     "category": "Gaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "gaming"
+    ]
   },
   {
     "name": "YouTube",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "google",
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "YouTubeMusic",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": true,
-    "policy": "Proxy"
-  },
-  {
-    "name": "Zoom",
-    "category": "Global",
-    "highlight": true,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "featured",
+      "google",
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "1337x",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "2KGames",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "4chan",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "51nod",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "6park",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "9News",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "9to5",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "Abema",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "AbemaTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Accuweather",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Acer",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Acplay",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Actalis",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "AdColony",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Addthis",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "AddToAny",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
-  },
-  {
-    "name": "AdGuardSDNSFilter",
-    "category": "Reject",
-    "highlight": false,
-    "policy": "REJECT"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Adidas",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "AdobeActivation",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "AdvertisingMiTV",
-    "category": "Ad Blocking",
+    "category": "Ads",
     "highlight": false,
-    "policy": "REJECT"
+    "policy": "REJECT",
+    "tags": [
+      "ads"
+    ]
   },
   {
     "name": "AdvertisingTest",
-    "category": "Ad Blocking",
+    "category": "Ads",
     "highlight": false,
-    "policy": "REJECT"
+    "policy": "REJECT",
+    "tags": [
+      "ads"
+    ]
   },
   {
     "name": "Aerogard",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Afdian",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "AFP",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "AirWick",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Akamai",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "ALJazeera",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "All4",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
-  },
-  {
-    "name": "AmazonIP",
-    "category": "Global",
-    "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "AmazonPrimeVideo",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "amazon",
+      "streaming"
+    ]
   },
   {
     "name": "AmazonTrust",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "amazon",
+      "system"
+    ]
   },
   {
     "name": "AMD",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Americasvoice",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "AMP",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Anaconda",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "AnandTech",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "Android",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Anime",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Anonv",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Anthropic",
-    "category": "Global",
+    "category": "AI",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "ai"
+    ]
   },
   {
     "name": "AOL",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "APKCombo",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Apkpure",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "AppleDaily",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleDev",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleFirmware",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleHardware",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleID",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleMail",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleMedia",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleMusic",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "AppleNews",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleProxy",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "AppleTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "streaming"
+    ]
   },
   {
     "name": "AppLovin",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Arphic",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "AsianMedia",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Atlassian",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Atomdata",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "ATTWatchTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "BardAI",
-    "category": "Google",
+    "category": "AI",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "ai",
+      "google"
+    ]
   },
   {
     "name": "Battle",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "BBC",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Beats",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "Bestbuy",
-    "category": "Global",
+    "category": "Shopping",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "shopping"
+    ]
   },
   {
     "name": "BiliBili",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic",
+      "video"
+    ]
   },
   {
     "name": "BiliBiliIntl",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Binance",
-    "category": "Global",
+    "category": "Finance",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "finance"
+    ]
   },
   {
     "name": "Bing",
-    "category": "Microsoft",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "microsoft"
+    ]
   },
   {
     "name": "BlockHttpDNS",
-    "category": "Reject",
+    "category": "Ads",
     "highlight": false,
-    "policy": "REJECT"
+    "policy": "REJECT",
+    "tags": [
+      "ads",
+      "privacy"
+    ]
   },
   {
     "name": "Bloomberg",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "Blued",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "BMW",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "BoXun",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "BrightCove",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "BritboxUK",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Buypass",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "CableTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Cake",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Canon",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "CBS",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "CCTV",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
-  },
-  {
-    "name": "ChemeQuations",
-    "category": "Global",
-    "highlight": false,
-    "policy": "Proxy"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "ChinaDNS",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "ChinaMaxNoIP",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "domestic"
+    ]
   },
   {
     "name": "ChinaMaxNoMedia",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "domestic"
+    ]
   },
   {
     "name": "ChinaMobile",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "ChinaNews",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "ChinaTelecom",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "ChinaTest",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "ChinaUnicom",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "Chromecast",
-    "category": "Google",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "google"
+    ]
   },
   {
     "name": "CHT",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Cisco",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Civitai",
-    "category": "Global",
+    "category": "AI",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "ai"
+    ]
   },
   {
     "name": "Classic",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Clubhouse",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "ClubhouseIP",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "Cnet",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "CNN",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "Collabora",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Comodo",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Contentful",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Crypto",
-    "category": "Global",
+    "category": "Finance",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "finance"
+    ]
   },
   {
     "name": "Cryptocurrency",
-    "category": "Global",
+    "category": "Finance",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "finance"
+    ]
   },
   {
     "name": "CWSeed",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "CyberTrust",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Dailymail",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "Dailymotion",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "DAZN",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Deezer",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "Dell",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Developer",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "DiabloIII",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "DigiCert",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "DigitalOcean",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "DiscoveryPlus",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Disqus",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "DMM",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "DNS",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Dood",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "DouYin",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "Douyu",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "Download",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Dropbox",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "DtDNS",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Dubox",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Duckduckgo",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Duolingo",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "DynDNS",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Dynu",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "EA",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
-  },
-  {
-    "name": "EasyPrivacy",
-    "category": "Reject",
-    "highlight": false,
-    "policy": "REJECT"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "eBay",
-    "category": "Global",
+    "category": "Shopping",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "shopping"
+    ]
   },
   {
     "name": "EHGallery",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Embl",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Emby",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Emojipedia",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "EncoreTVB",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Entrust",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Espn",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Faronics",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Figma",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "FindMy",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "FitnessPlus",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "FlipBoard",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Flurry",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Fox",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "FOXNOW",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "FOXPlus",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "FreeCodeCamp",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "friDay",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "FuboTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Game",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Garena",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "GeoIP Private",
-    "category": "Other",
+    "category": "Misc",
     "highlight": false,
     "preset": "geoip:private",
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Gettyimages",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Gigabyte",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "GitBook",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "GitLab",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "GlobalScholar",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "GlobalSign",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Gog",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "GoogleDrive",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "google"
+    ]
   },
   {
     "name": "GoogleEarth",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "google"
+    ]
   },
   {
     "name": "GoogleFCM",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "google"
+    ]
   },
   {
     "name": "GoogleSearch",
-    "category": "Google",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "google"
+    ]
   },
   {
     "name": "GoogleVoice",
-    "category": "Google",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "google"
+    ]
   },
   {
     "name": "Gucci",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "HamiVideo",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "HashiCorp",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "Haveibeenpwned",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "HBOAsia",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "HBOHK",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "HBOUSA",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Hearthstone",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "HeroesoftheStorm",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Heroku",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Hijacking",
-    "category": "Reject",
+    "category": "Ads",
     "highlight": false,
-    "policy": "REJECT"
+    "policy": "REJECT",
+    "tags": [
+      "ads",
+      "privacy"
+    ]
   },
   {
     "name": "Himalaya",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "HKBN",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "HKedcity",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Hkgolden",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "HKOpenTV",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "HP",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Huffpost",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "HuluJP",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "HuluUSA",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "HWTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "IBM",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "iCloudPrivateRelay",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "Identrust",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "IKEA",
-    "category": "Global",
+    "category": "Shopping",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "shopping"
+    ]
   },
   {
     "name": "IMDB",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Imgur",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Intel",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Intercom",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "IPTVMainland",
-    "category": "Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "streaming"
+    ]
   },
   {
     "name": "IPTVOther",
-    "category": "Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "iQIYI",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "iQIYIIntl",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "iTalkBB",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "ITV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Japonx",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Jetbrains",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "Jfrog",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "JOOX",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "Jquery",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Jsdelivr",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Jwplayer",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "KakaoTalk",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "messaging"
+    ]
   },
   {
     "name": "Kantv",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "KKBOX",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "KKTV",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Lan",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "LastFM",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "LastPass",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "LG",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Limelight",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "LineTV",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "messaging"
+    ]
   },
   {
     "name": "Linguee",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "Linux",
-    "category": "Other",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "LiTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "LivePerson",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Logitech",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "LondonReal",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Mail",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Mailru",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Majsoul",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Manorama",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "McDonalds",
-    "category": "Global",
+    "category": "Shopping",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "shopping"
+    ]
   },
   {
     "name": "MEGA",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "MeWatch",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "MicrosoftEdge",
-    "category": "Microsoft",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech",
+      "microsoft"
+    ]
   },
   {
     "name": "MIUIPrivacy",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "MOMOShop",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "MOOMusic",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "MOOV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "Movefree",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Mozilla",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "My5",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "myTVSUPER",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "NaSDDNS",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Naver",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "NaverTV",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "NBC",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "NetEaseMusic",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "NGA",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Niconico",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "Nike",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Nikkei",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "NivodTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "NowE",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Npmjs",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "NTPService",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Nvidia",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "NYPost",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "NYTimes",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "OKX",
-    "category": "Global",
+    "category": "Finance",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "finance"
+    ]
   },
   {
     "name": "Olevod",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "OP",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Opera",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Oracle",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Oreilly",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Origin",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Overcast",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Overwatch",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Pandora",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "PandoraTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "ParamountPlus",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Patreon",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "PBS",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "PCCW",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "PChome",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "PChomeTW",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Peacock",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Picsee",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "PikPak",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Pixiv",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "Pixnet",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "PotatoChat",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "messaging"
+    ]
   },
   {
     "name": "PrimeVideo",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "amazon",
+      "streaming"
+    ]
   },
   {
     "name": "Privacy",
-    "category": "Reject",
+    "category": "Ads",
     "highlight": false,
-    "policy": "REJECT"
+    "policy": "REJECT",
+    "tags": [
+      "ads",
+      "privacy"
+    ]
   },
   {
     "name": "PrivateTracker",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Protonmail",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "ProxyLite",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Pubmatic",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Purikonejp",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Python",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Qobuz",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "Qualcomm",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "QuickConnect",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Rakuten",
-    "category": "Global",
+    "category": "Shopping",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "shopping"
+    ]
   },
   {
     "name": "Rarbg",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Razer",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Reabble",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "RemoteDesktop",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Riot",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Rockstar",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "RTHK",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Salesforce",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Samsung",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech"
+    ]
   },
   {
     "name": "Scaleflex",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Scholar",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Sectigo",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Sharethis",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Shopee",
-    "category": "Global",
+    "category": "Shopping",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "shopping"
+    ]
   },
   {
     "name": "Shopify",
-    "category": "Global",
+    "category": "Shopping",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "shopping"
+    ]
   },
   {
     "name": "Siri",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "SkyGO",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "SlideShare",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Sling",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "SmarTone",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Snap",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "Sony",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "big-tech"
+    ]
   },
   {
     "name": "SoundCloud",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "SourceForge",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "Spark",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Speedtest",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Stackexchange",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Starbucks",
-    "category": "Global",
+    "category": "Shopping",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "shopping"
+    ]
   },
   {
     "name": "StarCraftII",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "SteamCN",
     "category": "Gaming",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "STUN",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "SublimeText",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Supercell",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Synology",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "SystemOTA",
-    "category": "Apple",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "TaiWanGood",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Teams",
-    "category": "Microsoft",
+    "category": "Messaging",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "messaging",
+      "microsoft"
+    ]
   },
   {
     "name": "TeamViewer",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "TelegramNL",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "messaging"
+    ]
   },
   {
     "name": "TelegramSG",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "messaging"
+    ]
   },
   {
     "name": "TelegramUS",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "messaging"
+    ]
   },
   {
     "name": "Tencent",
-    "category": "Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "streaming"
+    ]
   },
   {
     "name": "TencentVideo",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "TeraBox",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Tesla",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "TestFlight",
-    "category": "Global",
+    "category": "Big Tech",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "apple",
+      "big-tech"
+    ]
   },
   {
     "name": "ThomsonReuters",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "Threads",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "meta",
+      "social"
+    ]
   },
   {
     "name": "TIDAL",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "music",
+      "streaming"
+    ]
   },
   {
     "name": "Tmdb",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "TrustWave",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "TruthSocial",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "Tumblr",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "TVB",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "TVer",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "UBI",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Ubisoft",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Ubuntu",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "UKMedia",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Unity",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "USMedia",
-    "category": "Global Media",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Vercel",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "developer",
+      "infrastructure"
+    ]
   },
   {
     "name": "Verisign",
-    "category": "Global",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Verizon",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "VidolTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "VikACG",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Viki",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Vimeo",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming",
+      "video"
+    ]
   },
   {
     "name": "VISA",
-    "category": "Global",
+    "category": "Finance",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "finance"
+    ]
   },
   {
     "name": "ViuTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "VK",
-    "category": "Global",
+    "category": "Social",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "social"
+    ]
   },
   {
     "name": "VOA",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Voxmedia",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Westerndigital",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "WeTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "WeType",
-    "category": "Other",
+    "category": "System",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "system"
+    ]
   },
   {
     "name": "Wikimedia",
-    "category": "Global",
+    "category": "Reference",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "reference"
+    ]
   },
   {
     "name": "WildRift",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "WIX",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "Wordpress",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "WorldofWarcraft",
     "category": "Gaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "gaming"
+    ]
   },
   {
     "name": "Yandex",
-    "category": "Global",
+    "category": "Misc",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "misc"
+    ]
   },
   {
     "name": "Youku",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "Zalo",
-    "category": "Global",
+    "category": "Messaging",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "messaging"
+    ]
   },
   {
     "name": "Zee",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "ZeeTV",
-    "category": "Global",
+    "category": "Streaming",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "streaming"
+    ]
   },
   {
     "name": "Zendesk",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   },
   {
     "name": "zhanqi",
     "category": "Domestic",
     "highlight": false,
-    "policy": "DIRECT"
+    "policy": "DIRECT",
+    "tags": [
+      "cn",
+      "domestic"
+    ]
   },
   {
     "name": "ZhihuAds",
-    "category": "Ad Blocking",
+    "category": "Ads",
     "highlight": false,
-    "policy": "REJECT"
+    "policy": "REJECT",
+    "tags": [
+      "ads"
+    ]
   },
   {
     "name": "Zoho",
-    "category": "Global",
+    "category": "Infrastructure",
     "highlight": false,
-    "policy": "Proxy"
+    "policy": "Proxy",
+    "tags": [
+      "infrastructure"
+    ]
   }
 ]

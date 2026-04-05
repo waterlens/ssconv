@@ -113,7 +113,6 @@ payload:
                 url: None,
                 interval: None,
                 tolerance: None,
-                icon: None,
                 policy_only: false,
             }],
             rule_sets: vec![RuleSetSource {

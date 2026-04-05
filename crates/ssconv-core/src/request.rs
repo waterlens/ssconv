@@ -78,7 +78,6 @@ fn default_proxy_groups() -> Vec<ProxyGroupConfig> {
             url: None,
             interval: None,
             tolerance: None,
-            icon: None,
             policy_only: false,
         },
         ProxyGroupConfig {
@@ -89,7 +88,6 @@ fn default_proxy_groups() -> Vec<ProxyGroupConfig> {
             url: Some("http://www.gstatic.com/generate_204".into()),
             interval: Some(300),
             tolerance: None,
-            icon: None,
             policy_only: false,
         },
     ]
@@ -237,7 +235,6 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
                         None
                     },
                     tolerance: None,
-                    icon: None,
                     policy_only: false,
                 })
             })

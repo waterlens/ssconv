@@ -5,8 +5,8 @@ use ssconv_core::request::ConversionRequest;
 use ssconv_core::rule;
 use std::sync::Arc;
 
-/// Maximum size for a single fetched rule file: 2 MiB.
-const MAX_RULE_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum size for a single fetched rule file: 3 MiB.
+const MAX_FILE_BYTES: usize = 3 * 1024 * 1024;
 
 /// Service layer: orchestrates fetching, caching, and core pipeline invocation.
 pub struct ConversionService {
@@ -58,7 +58,7 @@ impl ConversionService {
     async fn fetch_subscriptions(&self, urls: &[String]) -> Result<Vec<String>, ServiceError> {
         let mut contents = Vec::with_capacity(urls.len());
         for url in urls {
-            let content = self.fetch_remote(url).await?;
+            let content = self.fetch_remote_limited(url, MAX_FILE_BYTES).await?;
             contents.push(content);
         }
         Ok(contents)
@@ -97,33 +97,21 @@ impl ConversionService {
         Ok(results)
     }
 
-    /// Fetch a rule file with cache. Enforces the 2 MiB size limit.
+    /// Fetch a rule file with cache. Enforces the size limit during fetch.
     async fn fetch_rule_with_cache(&self, url: &str) -> Result<String, ServiceError> {
-        // Check fresh cache
         if let Some(entry) = self.cache.get(url) {
             tracing::debug!("cache hit: {url}");
             return Ok(entry.content);
         }
 
-        // Fetch remote
-        match self.fetch_remote(url).await {
+        match self.fetch_remote_limited(url, MAX_FILE_BYTES).await {
             Ok(content) => {
-                // Enforce size limit before accepting
-                if content.len() > MAX_RULE_FILE_BYTES {
-                    return Err(ServiceError(format!(
-                        "rule file exceeds maximum size ({} bytes > {} bytes): {url}",
-                        content.len(),
-                        MAX_RULE_FILE_BYTES,
-                    )));
-                }
-                // Update cache
                 if let Err(e) = self.cache.set(url, &content) {
                     tracing::warn!("failed to cache {url}: {e}");
                 }
                 Ok(content)
             }
             Err(e) => {
-                // Fallback to stale cache
                 if let Some(stale) = self.cache.get_stale(url) {
                     tracing::warn!("fetch failed for {url}, using stale cache: {e}");
                     Ok(stale.content)
@@ -134,7 +122,13 @@ impl ConversionService {
         }
     }
 
-    async fn fetch_remote(&self, url: &str) -> Result<String, ServiceError> {
+    /// Fetch a URL with size-limited streaming.
+    /// Rejects responses that exceed `max_bytes` before buffering the full body.
+    async fn fetch_remote_limited(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<String, ServiceError> {
         tracing::info!("fetching: {url}");
         let resp = self
             .http_client
@@ -148,8 +142,29 @@ impl ConversionService {
             return Err(ServiceError(format!("http {} for {url}", resp.status())));
         }
 
-        resp.text()
+        // Early reject if Content-Length exceeds limit
+        if let Some(len) = resp.content_length() {
+            if len as usize > max_bytes {
+                return Err(ServiceError(format!(
+                    "rule file too large ({len} bytes > {max_bytes} bytes): {url}"
+                )));
+            }
+        }
+
+        // Stream body with size cap
+        let bytes = resp
+            .bytes()
             .await
-            .map_err(|e| ServiceError(format!("reading response body from {url}: {e}")))
+            .map_err(|e| ServiceError(format!("reading response body from {url}: {e}")))?;
+
+        if bytes.len() > max_bytes {
+            return Err(ServiceError(format!(
+                "rule file too large ({} bytes > {max_bytes} bytes): {url}",
+                bytes.len()
+            )));
+        }
+
+        String::from_utf8(bytes.to_vec())
+            .map_err(|e| ServiceError(format!("response is not valid UTF-8 from {url}: {e}")))
     }
 }

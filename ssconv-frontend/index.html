@@ -131,9 +131,8 @@ input:focus,select:focus{border-color:var(--accent)}
         <div><label>Source Family</label><select id="sourceFamily"><option value="Clash">Clash (YAML)</option><option value="Surge">Surge (.list)</option><option value="Loon">Loon (.list)</option><option value="QuantumultX">QuantumultX (.list)</option><option value="Shadowrocket">Shadowrocket (.list)</option><option value="AdGuard">AdGuard (.txt, inline only)</option></select></div>
         <div><label>Final Policy</label><select id="finalPolicy"><option value="Proxy">Proxy</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select></div>
       </div>
-      <div class="fri">
-        <div><label>Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="inline">Inline</option></select></div>
-        <div><label>Icon Style</label><select id="iconStyle"><option value="">None</option><option value="color">Color</option><option value="mini">Mini</option><option value="qure">Qure</option></select></div>
+      <div class="fr">
+        <label>Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="inline">Inline</option></select>
       </div>
       <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:3000" value="http://127.0.0.1:3000"></div>
       <div class="fnote" id="familyNote"></div>
@@ -154,17 +153,20 @@ const POLICY_TIPS={
   'REJECT':'Block / reject the connection'
 };
 const CAT_TIPS={
-  'Ad Blocking':'Advertising and tracking domains to block',
-  'Global':'International services and websites',
-  'Global Media':'International streaming and media services',
-  'Domestic':'China mainland aggregate rules and presets',
-  'Media':'Combined media rules (global + domestic)',
+  'Streaming':'Video, music, and media streaming services',
+  'Big Tech':'Major platform core services (Apple, Google, Microsoft, Amazon)',
+  'Messaging':'Chat and communication platforms',
+  'AI':'AI and LLM services',
   'Gaming':'Game platforms and services',
-  'Apple':'Apple ecosystem services',
-  'Microsoft':'Microsoft ecosystem services',
-  'Google':'Google ecosystem services',
-  'Reject':'Rules for blocking unwanted traffic',
-  'Other':'Developer tools, DNS, LAN, etc.',
+  'Social':'Social networks and communities',
+  'Infrastructure':'Developer tools, cloud, CDN, and hosting',
+  'System':'DNS, networking, certificates, VPN, and routing',
+  'Domestic':'China mainland aggregate rules and presets',
+  'Reference':'News, knowledge, and education',
+  'Finance':'Payment, banking, and crypto',
+  'Shopping':'E-commerce and retail',
+  'Ads':'Advertising, tracking, and privacy blocking',
+  'Misc':'Other services not fitting a specific category',
 };
 
 $.getJSON('rulesets.json').done(d=>{allRules=d}).always(()=>{buildTabs();render();updateNote();bindEvents()});
@@ -216,8 +218,10 @@ function render(){
     const polTip=POLICY_TIPS[pol]||pol;
     const catTip=CAT_TIPS[r.category]||r.category;
     const pre=r.preset?'<span class="rpre" title="Preset source: '+esc(r.preset)+'">'+esc(r.preset)+'</span>':'';
-    $('<div>',{class:'rc'+(r.highlight?' hl':'')+(s?' sel':''),'data-name':r.name})
-      .html('<div class="chk"></div><span class="rn" title="'+esc(r.name)+'">'+esc(r.name)+'</span>'+pre
+    const tagStr=(r.tags||[]).join(', ');
+    const cardTitle=r.name+(tagStr?' \u2014 tags: '+tagStr:'');
+    $('<div>',{class:'rc'+(r.highlight?' hl':'')+(s?' sel':''),'data-name':r.name,title:cardTitle})
+      .html('<div class="chk"></div><span class="rn">'+esc(r.name)+'</span>'+pre
         +'<span class="'+polClass(pol)+'" title="Default policy: '+esc(polTip)+'">'+esc(pol)+'</span>'
         +'<span class="rcat" title="'+esc(catTip)+'">'+esc(r.category)+'</span>')
       .on('click',function(){toggle($(this).data('name'))})
@@ -277,7 +281,7 @@ function updateNote(){
 // Output
 function opts(){
   const prefix=$('#sourceFamily').val();
-  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',iconStyle:$('#iconStyle').val(),subUrl:$('#subUrl').val().trim(),base:$('#backendUrl').val().trim()||'http://127.0.0.1:3000',finalPolicy:$('#finalPolicy').val()};
+  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',subUrl:$('#subUrl').val().trim(),base:$('#backendUrl').val().trim()||'http://127.0.0.1:3000',finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){
@@ -289,7 +293,7 @@ function buildSimpleUrl(){
   if(parts.length)p.set('rules',parts.join(','));
   if(o.finalPolicy!=='DIRECT')p.set('final',o.finalPolicy);
   if(o.inline)p.set('inline','true');
-  if(o.iconStyle)p.set('icon_style',o.iconStyle);
+
   return o.base+'/convert?'+p.toString();
 }
 
@@ -304,7 +308,7 @@ function buildReqObj(){
   });
   if(rs.length)req.rule_sets=rs;
   if(o.finalPolicy!=='DIRECT')req.final_policy=o.finalPolicy;
-  if(o.iconStyle)req.clash_options={icon_style:o.iconStyle};
+
   return req;
 }
 
@@ -314,7 +318,7 @@ function buildCli(){
   selected.forEach((v,name)=>{parts.push('  --rule "'+(v.preset||o.prefix+':'+name)+'>'+v.policy+'"')});
   if(o.inline)parts.push('  --inline-rules');
   if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+o.finalPolicy);
-  if(o.iconStyle)parts.push('  --icon-style '+o.iconStyle);
+
   return parts.join(' \\\n');
 }
 
@@ -347,7 +351,7 @@ $(document).on('click','.btn-copy',function(){
 function bindEvents(){
   $('#search').on('input',render);
   $('#sourceFamily').on('change',()=>{updateNote();renderSel();gen()});
-  $('#subUrl,#finalPolicy,#mode,#iconStyle,#backendUrl').on('change input',gen);
+  $('#subUrl,#finalPolicy,#mode,#backendUrl').on('change input',gen);
   $('#chkAll').on('click',selCheckAll);
   $('#chkNone').on('click',selCheckNone);
   $('#chkInvert').on('click',selCheckInvert);

@@ -1,5 +1,4 @@
 use crate::error::{Result, SsconvError};
-use crate::icon::{self, IconStyle};
 use crate::model::*;
 use crate::pipeline::PipelineOutput;
 use crate::rule;
@@ -42,15 +41,6 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     let proxies: Vec<Value> = output.nodes.iter().map(proxy_to_value).collect();
     config.insert(Value::String("proxies".into()), Value::Sequence(proxies));
 
-    // Icon style
-    let icon_style = output
-        .request
-        .clash_options
-        .icon_style
-        .as_deref()
-        .and_then(IconStyle::parse)
-        .unwrap_or_default();
-
     // Auto-create per-service proxy-groups for each rule set.
     // Each rule routes to a group named after the source (e.g. "Apple" for "Clash:Apple").
     // The policy (e.g. "Proxy") becomes the default selection in that group.
@@ -83,7 +73,6 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
                 url: None,
                 interval: None,
                 tolerance: None,
-                icon: None,
                 policy_only: true,
             });
         }
@@ -100,7 +89,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     let node_names: Vec<String> = output.nodes.iter().map(|n| n.name.clone()).collect();
     let groups: Vec<Value> = all_groups
         .iter()
-        .map(|g| group_to_value(g, &node_names, &all_groups, &icon_style))
+        .map(|g| group_to_value(g, &node_names, &all_groups))
         .collect();
     config.insert(
         Value::String("proxy-groups".into()),
@@ -547,7 +536,6 @@ fn group_to_value(
     group: &ProxyGroupConfig,
     node_names: &[String],
     all_groups: &[ProxyGroupConfig],
-    icon_style: &IconStyle,
 ) -> Value {
     let mut map = Mapping::new();
     insert_str_val(&mut map, "name", &group.name);
@@ -576,7 +564,8 @@ fn group_to_value(
 
         if matches!(group.group_type, ProxyGroupType::Select) {
             for other in all_groups {
-                if other.name != group.name {
+                // Skip self and policy_only service groups to avoid circular refs
+                if other.name != group.name && !other.policy_only {
                     proxies.push(other.name.clone());
                 }
             }
@@ -603,11 +592,6 @@ fn group_to_value(
     }
     if let Some(tolerance) = group.tolerance {
         insert_number(&mut map, "tolerance", tolerance);
-    }
-
-    // Icon: explicit override > inferred from name > none
-    if let Some(icon_url) = icon::resolve_icon_url(&group.name, icon_style, group.icon.as_deref()) {
-        insert_str_val(&mut map, "icon", &icon_url);
     }
 
     Value::Mapping(map)

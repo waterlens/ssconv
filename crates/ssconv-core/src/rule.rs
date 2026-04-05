@@ -160,12 +160,21 @@ pub fn validate_rule_source(src: &RuleSetSource) -> Result<()> {
 }
 
 /// Determine the Mihomo rule-provider `format` field for a source.
-/// - `.yaml` files → "yaml"
-/// - `.list` / `.txt` files → "text"
+/// - `.yaml` / `.yml` files → "yaml"
+/// - `.list` / `.txt` and other files → "text"
 pub fn rule_format(source: &str) -> &'static str {
     let family = source_family(source);
     match family {
         SourceFamily::Clash | SourceFamily::MetaRules => "yaml",
+        SourceFamily::RawUrl => {
+            // Infer from URL extension
+            let lower = source.to_lowercase();
+            if lower.ends_with(".yaml") || lower.ends_with(".yml") {
+                "yaml"
+            } else {
+                "text"
+            }
+        }
         // Surge, Loon, QuantumultX, Shadowrocket use .list (text format)
         _ => "text",
     }
@@ -628,6 +637,26 @@ mod tests {
     }
 
     #[test]
+    // -- rule_format tests --
+    #[test]
+    fn test_rule_format_raw_yaml_url() {
+        assert_eq!(rule_format("https://example.com/foo.yaml"), "yaml");
+        assert_eq!(rule_format("https://example.com/foo.yml"), "yaml");
+    }
+
+    #[test]
+    fn test_rule_format_raw_list_url() {
+        assert_eq!(rule_format("https://example.com/foo.list"), "text");
+        assert_eq!(rule_format("https://example.com/foo.txt"), "text");
+    }
+
+    #[test]
+    fn test_rule_format_shorthand() {
+        assert_eq!(rule_format("Clash:Apple"), "yaml");
+        assert_eq!(rule_format("Surge:Apple"), "text");
+        assert_eq!(rule_format("geosite:cn"), "yaml");
+    }
+
     fn test_yaml_still_works_when_list_support_added() {
         let yaml = "payload:\n  - google.com\n  - youtube.com\n";
         let rules = parse_rule_set(yaml, &RuleBehavior::Domain, "Proxy").unwrap();

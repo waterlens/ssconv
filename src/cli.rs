@@ -184,7 +184,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         url: None,
                         interval: None,
                         tolerance: None,
-                        icon: None,
                         policy_only: false,
                     },
                     ProxyGroupConfig {
@@ -195,7 +194,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         url: Some("http://www.gstatic.com/generate_204".into()),
                         interval: Some(300),
                         tolerance: None,
-                        icon: None,
                         policy_only: false,
                     },
                 ]
@@ -234,7 +232,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 None
                             },
                             tolerance: None,
-                            icon: None,
                             policy_only: false,
                         })
                     })

@@ -18,7 +18,6 @@ fn simple_request() -> ConversionRequest {
             url: None,
             interval: None,
             tolerance: None,
-            icon: None,
             policy_only: false,
         }],
         rule_sets: vec![],
@@ -75,7 +74,6 @@ fn test_end_to_end_clash_generation() {
                 url: None,
                 interval: None,
                 tolerance: None,
-                icon: None,
                 policy_only: false,
             },
             ProxyGroupConfig {
@@ -86,7 +84,6 @@ fn test_end_to_end_clash_generation() {
                 url: Some("http://www.gstatic.com/generate_204".into()),
                 interval: Some(300),
                 tolerance: None,
-                icon: None,
                 policy_only: false,
             },
         ],
@@ -154,7 +151,6 @@ fn test_rule_providers_mode() {
             url: None,
             interval: None,
             tolerance: None,
-            icon: None,
             policy_only: false,
         }],
         rule_sets: vec![
@@ -210,7 +206,6 @@ fn test_request_url_encoding_roundtrip() {
             url: None,
             interval: None,
             tolerance: None,
-            icon: None,
             policy_only: false,
         }],
         rule_sets: vec![
@@ -762,7 +757,6 @@ fn test_list_rule_set_through_pipeline() {
             url: None,
             interval: None,
             tolerance: None,
-            icon: None,
             policy_only: false,
         }],
         rule_sets: vec![RuleSetSource {

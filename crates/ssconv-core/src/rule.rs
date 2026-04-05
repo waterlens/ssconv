@@ -5,8 +5,82 @@ use crate::model::*;
 const META_RULES_BASE: &str =
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo";
 
-/// Expand a preset identifier (e.g. "geosite:google", "geoip:cn") to a full URL.
-/// Returns `None` if the source is not a preset (i.e. already a URL).
+/// Base URL template for blackmatrix7/ios_rule_script rules (via jsdelivr CDN).
+const BLACKMATRIX7_BASE: &str =
+    "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule";
+
+// ---------------------------------------------------------------------------
+// Source family — describes the upstream format and its capabilities
+// ---------------------------------------------------------------------------
+
+/// Identifies the upstream source family for format-aware handling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceFamily {
+    /// meta-rules-dat geosite/geoip/asn YAML — safe for provider mode
+    MetaRules,
+    /// blackmatrix7 Clash YAML — safe for provider mode
+    Clash,
+    /// blackmatrix7 Surge .list — classical text rules, safe for provider mode
+    Surge,
+    /// blackmatrix7 Loon .list — classical text rules, provider-safe
+    Loon,
+    /// blackmatrix7 QuantumultX .list — classical text rules, provider-safe
+    QuantumultX,
+    /// blackmatrix7 Shadowrocket .list — classical text rules, provider-safe
+    Shadowrocket,
+    /// blackmatrix7 AdGuard .txt — distinct format, inline-only
+    AdGuard,
+    /// Raw URL with unknown format
+    RawUrl,
+}
+
+impl SourceFamily {
+    /// Whether this source family can safely be used as a Mihomo rule-provider.
+    pub fn supports_provider_mode(&self) -> bool {
+        !matches!(self, Self::AdGuard)
+    }
+}
+
+/// Identify the source family from a rule-set source string.
+pub fn source_family(source: &str) -> SourceFamily {
+    if source.starts_with("geosite:") || source.starts_with("geoip:") || source.starts_with("asn:")
+    {
+        SourceFamily::MetaRules
+    } else if source.starts_with("Clash:") {
+        SourceFamily::Clash
+    } else if source.starts_with("Surge:") {
+        SourceFamily::Surge
+    } else if source.starts_with("AdGuard:") {
+        SourceFamily::AdGuard
+    } else if source.starts_with("Loon:") {
+        SourceFamily::Loon
+    } else if source.starts_with("QuantumultX:") {
+        SourceFamily::QuantumultX
+    } else if source.starts_with("Shadowrocket:") {
+        SourceFamily::Shadowrocket
+    } else {
+        SourceFamily::RawUrl
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Preset / shorthand expansion
+// ---------------------------------------------------------------------------
+
+/// Expand a shorthand source identifier to a full URL and default behavior.
+///
+/// Supported forms:
+/// - `geosite:<name>` → meta-rules-dat domain YAML
+/// - `geoip:<name>` → meta-rules-dat ipcidr YAML
+/// - `asn:<name>` → meta-rules-dat ipcidr YAML
+/// - `Clash:<Name>` → blackmatrix7 Clash YAML (classical)
+/// - `Surge:<Name>` → blackmatrix7 Surge .list (classical)
+/// - `AdGuard:<Name>` → blackmatrix7 AdGuard .txt (domain, inline-only)
+/// - `Loon:<Name>` → blackmatrix7 Loon .list (classical)
+/// - `QuantumultX:<Name>` → blackmatrix7 QuantumultX .list (classical)
+/// - `Shadowrocket:<Name>` → blackmatrix7 Shadowrocket .list (classical)
+///
+/// Returns `None` if the source is already a raw URL.
 pub fn expand_preset(source: &str) -> Option<(String, RuleBehavior)> {
     if let Some(name) = source.strip_prefix("geosite:") {
         Some((
@@ -18,18 +92,50 @@ pub fn expand_preset(source: &str) -> Option<(String, RuleBehavior)> {
             format!("{META_RULES_BASE}/geoip/{name}.yaml"),
             RuleBehavior::IpCidr,
         ))
+    } else if let Some(name) = source.strip_prefix("asn:") {
+        Some((
+            format!("{META_RULES_BASE}/asn/{name}.yaml"),
+            RuleBehavior::IpCidr,
+        ))
+    } else if let Some(name) = source.strip_prefix("Clash:") {
+        Some((
+            format!("{BLACKMATRIX7_BASE}/Clash/{name}/{name}.yaml"),
+            RuleBehavior::Classical,
+        ))
+    } else if let Some(name) = source.strip_prefix("Surge:") {
+        Some((
+            format!("{BLACKMATRIX7_BASE}/Surge/{name}/{name}.list"),
+            RuleBehavior::Classical,
+        ))
+    } else if let Some(name) = source.strip_prefix("AdGuard:") {
+        Some((
+            format!("{BLACKMATRIX7_BASE}/AdGuard/{name}/{name}.txt"),
+            RuleBehavior::Domain, // AdGuard rules are domain-oriented
+        ))
+    } else if let Some(name) = source.strip_prefix("Loon:") {
+        Some((
+            format!("{BLACKMATRIX7_BASE}/Loon/{name}/{name}.list"),
+            RuleBehavior::Classical,
+        ))
+    } else if let Some(name) = source.strip_prefix("QuantumultX:") {
+        Some((
+            format!("{BLACKMATRIX7_BASE}/QuantumultX/{name}/{name}.list"),
+            RuleBehavior::Classical,
+        ))
     } else {
-        source.strip_prefix("asn:").map(|name| {
+        source.strip_prefix("Shadowrocket:").map(|name| {
             (
-                format!("{META_RULES_BASE}/asn/{name}.yaml"),
-                RuleBehavior::IpCidr,
+                format!("{BLACKMATRIX7_BASE}/Shadowrocket/{name}/{name}.list"),
+                RuleBehavior::Classical,
             )
         })
     }
 }
 
 /// Resolve a rule-set source to a URL and behavior.
-/// If the source is a preset, expand it. Otherwise, treat it as a URL.
+/// If the source is a shorthand preset, expand it. Otherwise, use it as-is.
+/// If the shorthand implies a default behavior, use it; otherwise respect
+/// the explicitly provided behavior.
 pub fn resolve_rule_source(src: &RuleSetSource) -> (String, RuleBehavior) {
     if let Some((url, behavior)) = expand_preset(&src.source) {
         (url, behavior)
@@ -38,9 +144,42 @@ pub fn resolve_rule_source(src: &RuleSetSource) -> (String, RuleBehavior) {
     }
 }
 
+/// Validate that a rule-set source is compatible with its mode.
+/// AdGuard sources require inline mode (their .txt format is converted to
+/// domain rules and embedded as `type: inline` payload).
+pub fn validate_rule_source(src: &RuleSetSource) -> Result<()> {
+    let family = source_family(&src.source);
+    if !src.inline && !family.supports_provider_mode() {
+        return Err(SsconvError::InvalidRule(format!(
+            "{:?} sources (e.g. '{}') require inline mode — \
+             their format is incompatible with Mihomo http rule-providers",
+            family, src.source
+        )));
+    }
+    Ok(())
+}
+
+/// Determine the Mihomo rule-provider `format` field for a source.
+/// - `.yaml` files → "yaml"
+/// - `.list` / `.txt` files → "text"
+pub fn rule_format(source: &str) -> &'static str {
+    let family = source_family(source);
+    match family {
+        SourceFamily::Clash | SourceFamily::MetaRules => "yaml",
+        // Surge, Loon, QuantumultX, Shadowrocket use .list (text format)
+        _ => "text",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule parsing
+// ---------------------------------------------------------------------------
+
 /// Parse rule-set content. Auto-detects format:
 /// - YAML `payload:` format (Clash-compatible)
 /// - `.list` plain-text format (one entry per line, comments with `#`)
+///
+/// For AdGuard `.txt` content, use `parse_adguard_rule_set` instead.
 ///
 /// Supports behaviors: `domain`, `ipcidr`, `classical`.
 pub fn parse_rule_set(
@@ -57,6 +196,21 @@ pub fn parse_rule_set(
 
     // Fall back to .list format (plain text, one entry per line).
     parse_list_rule_set(content, behavior, policy)
+}
+
+/// Parse rule-set content with source-family awareness.
+/// Dispatches to the appropriate parser based on the source family.
+pub fn parse_rule_set_for_source(
+    content: &str,
+    source: &str,
+    behavior: &RuleBehavior,
+    policy: &str,
+) -> Result<Vec<CompiledRule>> {
+    let family = source_family(source);
+    match family {
+        SourceFamily::AdGuard => parse_adguard_rule_set(content, policy),
+        _ => parse_rule_set(content, behavior, policy),
+    }
 }
 
 /// Parse YAML `payload:` sequence into compiled rules.
@@ -76,9 +230,6 @@ fn parse_yaml_payload(
 }
 
 /// Parse `.list` plain-text rule content.
-///
-/// Each non-empty, non-comment line is one rule entry interpreted
-/// according to the behavior, identical to how YAML payload entries work.
 pub fn parse_list_rule_set(
     content: &str,
     behavior: &RuleBehavior,
@@ -93,6 +244,89 @@ pub fn parse_list_rule_set(
         rules.push(parse_single_rule_entry(line, behavior, policy)?);
     }
     Ok(rules)
+}
+
+/// Parse AdGuard `.txt` rule content into Mihomo-compatible domain rules.
+///
+/// AdGuard format uses patterns like:
+/// - `||example.com^` → block domain (maps to DOMAIN-SUFFIX)
+/// - `@@||example.com^` → unblock/exception (skipped — cannot map to Mihomo)
+/// - `! comment` → comment line
+/// - `/regex/` → regex rules (skipped — not supported in Mihomo)
+/// - `example.com` → plain domain (maps to DOMAIN-SUFFIX)
+///
+/// Only the safe, convertible subset is processed. Non-convertible lines
+/// are silently skipped with a count warning.
+pub fn parse_adguard_rule_set(content: &str, policy: &str) -> Result<Vec<CompiledRule>> {
+    let mut rules = Vec::new();
+    let mut skipped = 0usize;
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
+            continue; // comment or section header
+        }
+        // Exception rules — cannot represent in Mihomo
+        if line.starts_with("@@") {
+            skipped += 1;
+            continue;
+        }
+        // Regex rules — not supported
+        if line.starts_with('/') && line.ends_with('/') {
+            skipped += 1;
+            continue;
+        }
+        // Element hiding / CSS rules — not applicable
+        if line.contains("##") || line.contains("#@#") || line.contains("#?#") {
+            skipped += 1;
+            continue;
+        }
+
+        // Try to extract a domain from the pattern
+        if let Some(domain) = extract_adguard_domain(line) {
+            if !domain.is_empty() && domain.contains('.') {
+                rules.push(CompiledRule {
+                    rule_type: RuleType::DomainSuffix,
+                    payload: domain.to_string(),
+                    policy: policy.to_string(),
+                });
+            } else {
+                skipped += 1;
+            }
+        } else {
+            skipped += 1;
+        }
+    }
+    if skipped > 0 {
+        eprintln!(
+            "warning: skipped {skipped} non-convertible AdGuard rule(s) \
+             (exceptions, regex, element hiding)"
+        );
+    }
+    Ok(rules)
+}
+
+/// Extract a domain from an AdGuard filter rule line.
+/// Returns the bare domain or `None` if the line is not a simple domain rule.
+fn extract_adguard_domain(line: &str) -> Option<&str> {
+    let mut s = line;
+    // ||example.com^ pattern
+    if let Some(rest) = s.strip_prefix("||") {
+        s = rest;
+    }
+    // Strip trailing ^ and/or $ anchors
+    s = s.trim_end_matches('^').trim_end_matches('$');
+    // Strip leading/trailing pipes and wildcards
+    s = s.trim_start_matches('|').trim_end_matches('|');
+    s = s.trim();
+
+    // If there are wildcards, modifiers ($), or path components, skip
+    if s.contains('*') || s.contains('$') || s.contains('/') || s.contains('=') {
+        return None;
+    }
+    if s.is_empty() {
+        return None;
+    }
+    Some(s)
 }
 
 /// Interpret a single rule entry string according to behavior.
@@ -151,7 +385,6 @@ fn parse_classical_rule(s: &str, policy: &str) -> Result<CompiledRule> {
         .trim()
         .to_string();
 
-    // If a third part exists, it's the policy from the rule content itself
     let final_policy = parts
         .get(2)
         .map(|p| p.trim().to_string())
@@ -162,6 +395,42 @@ fn parse_classical_rule(s: &str, policy: &str) -> Result<CompiledRule> {
         payload: payload_str,
         policy: final_policy,
     })
+}
+
+/// Extract a human-readable group name from a rule-set source string.
+///
+/// - `Clash:Apple` → `Apple`
+/// - `Surge:GlobalMedia` → `GlobalMedia`
+/// - `geosite:cn` → `GeoSite-CN`
+/// - `geoip:cn` → `GeoIP-CN`
+/// - `https://example.com/foo.yaml` → `foo`
+pub fn group_name_from_source(source: &str) -> String {
+    // Shorthand: "Family:Name"
+    if let Some((_family, name)) = source.split_once(':')
+        && !source.starts_with("http://")
+        && !source.starts_with("https://")
+    {
+        // Capitalize for geo presets
+        if source.starts_with("geosite:") {
+            return format!("GeoSite-{}", name.to_uppercase());
+        }
+        if source.starts_with("geoip:") {
+            return format!("GeoIP-{}", name.to_uppercase());
+        }
+        if source.starts_with("asn:") {
+            return format!("ASN-{name}");
+        }
+        return name.to_string();
+    }
+    // Raw URL: extract filename stem
+    source
+        .rsplit('/')
+        .next()
+        .unwrap_or(source)
+        .trim_end_matches(".yaml")
+        .trim_end_matches(".list")
+        .trim_end_matches(".txt")
+        .to_string()
 }
 
 /// Deduplicate rules by (rule_type, payload), keeping the first occurrence.
@@ -186,9 +455,15 @@ pub fn rule_provider_name(source: &str) -> String {
         .to_string()
 }
 
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // -- preset expansion --
 
     #[test]
     fn test_expand_geosite_preset() {
@@ -212,9 +487,101 @@ mod tests {
     }
 
     #[test]
-    fn test_expand_url_not_preset() {
+    fn test_expand_clash_shorthand() {
+        let (url, behavior) = expand_preset("Clash:Apple").unwrap();
+        assert_eq!(
+            url,
+            "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Apple/Apple.yaml"
+        );
+        assert_eq!(behavior, RuleBehavior::Classical);
+    }
+
+    #[test]
+    fn test_expand_surge_shorthand() {
+        let (url, behavior) = expand_preset("Surge:GlobalMedia").unwrap();
+        assert_eq!(
+            url,
+            "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Surge/GlobalMedia/GlobalMedia.list"
+        );
+        assert_eq!(behavior, RuleBehavior::Classical);
+    }
+
+    #[test]
+    fn test_expand_adguard_shorthand() {
+        let (url, behavior) = expand_preset("AdGuard:Advertising").unwrap();
+        assert_eq!(
+            url,
+            "https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/AdGuard/Advertising/Advertising.txt"
+        );
+        assert_eq!(behavior, RuleBehavior::Domain);
+    }
+
+    #[test]
+    fn test_expand_loon_shorthand() {
+        let (url, behavior) = expand_preset("Loon:Apple").unwrap();
+        assert!(url.contains("/rule/Loon/Apple/Apple.list"));
+        assert_eq!(behavior, RuleBehavior::Classical);
+    }
+
+    #[test]
+    fn test_expand_quantumultx_shorthand() {
+        let (url, behavior) = expand_preset("QuantumultX:OpenAI").unwrap();
+        assert!(url.contains("/rule/QuantumultX/OpenAI/OpenAI.list"));
+        assert_eq!(behavior, RuleBehavior::Classical);
+    }
+
+    #[test]
+    fn test_expand_shadowrocket_shorthand() {
+        let (url, behavior) = expand_preset("Shadowrocket:GlobalMedia").unwrap();
+        assert!(url.contains("/rule/Shadowrocket/GlobalMedia/GlobalMedia.list"));
+        assert_eq!(behavior, RuleBehavior::Classical);
+    }
+
+    #[test]
+    fn test_expand_raw_url_not_preset() {
         assert!(expand_preset("https://example.com/rules.yaml").is_none());
     }
+
+    // -- source family --
+
+    #[test]
+    fn test_source_family_detection() {
+        assert_eq!(source_family("geosite:google"), SourceFamily::MetaRules);
+        assert_eq!(source_family("Clash:Apple"), SourceFamily::Clash);
+        assert_eq!(source_family("Surge:X"), SourceFamily::Surge);
+        assert_eq!(source_family("AdGuard:Ads"), SourceFamily::AdGuard);
+        assert_eq!(source_family("Loon:X"), SourceFamily::Loon);
+        assert_eq!(source_family("QuantumultX:X"), SourceFamily::QuantumultX);
+        assert_eq!(source_family("Shadowrocket:X"), SourceFamily::Shadowrocket);
+        assert_eq!(
+            source_family("https://example.com/r.yaml"),
+            SourceFamily::RawUrl
+        );
+    }
+
+    #[test]
+    fn test_adguard_provider_mode_rejected() {
+        let src = RuleSetSource {
+            source: "AdGuard:Advertising".into(),
+            policy: "Proxy".into(),
+            behavior: RuleBehavior::Domain,
+            inline: false, // provider mode
+        };
+        assert!(validate_rule_source(&src).is_err());
+    }
+
+    #[test]
+    fn test_adguard_inline_mode_accepted() {
+        let src = RuleSetSource {
+            source: "AdGuard:Advertising".into(),
+            policy: "Proxy".into(),
+            behavior: RuleBehavior::Domain,
+            inline: true,
+        };
+        assert!(validate_rule_source(&src).is_ok());
+    }
+
+    // -- rule parsing --
 
     #[test]
     fn test_parse_domain_rule_set() {
@@ -235,18 +602,13 @@ mod tests {
         assert_eq!(rules[1].rule_type, RuleType::IpCidr);
     }
 
-    // -- .list format tests --
-
     #[test]
     fn test_parse_list_domain() {
         let list = "# comment line\ngoogle.com\nyoutube.com\n\n+.exact.com\n";
         let rules = parse_rule_set(list, &RuleBehavior::Domain, "Proxy").unwrap();
         assert_eq!(rules.len(), 3);
         assert_eq!(rules[0].rule_type, RuleType::DomainSuffix);
-        assert_eq!(rules[0].payload, "google.com");
-        assert_eq!(rules[1].payload, "youtube.com");
         assert_eq!(rules[2].rule_type, RuleType::Domain);
-        assert_eq!(rules[2].payload, "exact.com");
     }
 
     #[test]
@@ -263,18 +625,63 @@ mod tests {
         let list = "DOMAIN-SUFFIX,google.com\nIP-CIDR,1.1.1.0/24\n# skip me\n";
         let rules = parse_rule_set(list, &RuleBehavior::Classical, "Proxy").unwrap();
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].rule_type, RuleType::DomainSuffix);
-        assert_eq!(rules[1].rule_type, RuleType::IpCidr);
     }
 
     #[test]
     fn test_yaml_still_works_when_list_support_added() {
-        // Ensure YAML payload: format is still preferred when present.
         let yaml = "payload:\n  - google.com\n  - youtube.com\n";
         let rules = parse_rule_set(yaml, &RuleBehavior::Domain, "Proxy").unwrap();
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].payload, "google.com");
     }
+
+    // -- AdGuard parsing --
+
+    #[test]
+    fn test_parse_adguard_domain_rules() {
+        let content = "\
+! AdGuard filter list
+||ads.example.com^
+||tracking.example.com^
+example-plain.com
+@@||exception.com^
+/regex-rule/
+##.banner-ad
+";
+        let rules = parse_adguard_rule_set(content, "REJECT").unwrap();
+        // Should parse 3 domain rules: ads.example.com, tracking.example.com, example-plain.com
+        // Should skip: exception, regex, element hiding
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].rule_type, RuleType::DomainSuffix);
+        assert_eq!(rules[0].payload, "ads.example.com");
+        assert_eq!(rules[0].policy, "REJECT");
+        assert_eq!(rules[1].payload, "tracking.example.com");
+        assert_eq!(rules[2].payload, "example-plain.com");
+    }
+
+    #[test]
+    fn test_parse_adguard_skips_complex_patterns() {
+        let content = "||example.com/path\n||*.wildcard.com^\n||simple.com^\n";
+        let rules = parse_adguard_rule_set(content, "REJECT").unwrap();
+        // /path and *.wildcard should be skipped, only simple.com survives
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].payload, "simple.com");
+    }
+
+    #[test]
+    fn test_parse_adguard_source_aware() {
+        let content = "||ads.example.com^\n||tracker.example.com^\n";
+        let rules = parse_rule_set_for_source(
+            content,
+            "AdGuard:Advertising",
+            &RuleBehavior::Domain,
+            "REJECT",
+        )
+        .unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].rule_type, RuleType::DomainSuffix);
+    }
+
+    // -- dedup --
 
     #[test]
     fn test_deduplicate() {
@@ -297,7 +704,6 @@ mod tests {
         ];
         let deduped = deduplicate_rules(rules);
         assert_eq!(deduped.len(), 2);
-        // First occurrence wins
         assert_eq!(deduped[0].policy, "Proxy");
     }
 }

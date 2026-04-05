@@ -1,0 +1,10 @@
+{
+  "name": "ssconv-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rule-set explorer and request builder for ssconv",
+  "scripts": {
+    "start": "python3 -m http.server 8080",
+    "serve": "npx serve ."
+  }
+}

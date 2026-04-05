@@ -78,6 +78,8 @@ fn default_proxy_groups() -> Vec<ProxyGroupConfig> {
             url: None,
             interval: None,
             tolerance: None,
+            icon: None,
+            policy_only: false,
         },
         ProxyGroupConfig {
             name: "Auto".into(),
@@ -87,6 +89,8 @@ fn default_proxy_groups() -> Vec<ProxyGroupConfig> {
             url: Some("http://www.gstatic.com/generate_204".into()),
             interval: Some(300),
             tolerance: None,
+            icon: None,
+            policy_only: false,
         },
     ]
 }
@@ -233,6 +237,8 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
                         None
                     },
                     tolerance: None,
+                    icon: None,
+                    policy_only: false,
                 })
             })
             .collect();
@@ -246,6 +252,12 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
     }
 
     Ok(req)
+}
+
+/// Parse from key-value pairs (supports repeated params). Delegates to parse_from_query.
+pub fn parse_from_query_pairs(params: &[(String, String)]) -> Result<ConversionRequest> {
+    let map: BTreeMap<String, String> = params.iter().cloned().collect();
+    parse_from_query(&map)
 }
 
 #[cfg(test)]

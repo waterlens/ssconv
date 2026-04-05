@@ -18,6 +18,8 @@ fn simple_request() -> ConversionRequest {
             url: None,
             interval: None,
             tolerance: None,
+            icon: None,
+            policy_only: false,
         }],
         rule_sets: vec![],
         final_policy: "DIRECT".into(),
@@ -73,6 +75,8 @@ fn test_end_to_end_clash_generation() {
                 url: None,
                 interval: None,
                 tolerance: None,
+                icon: None,
+                policy_only: false,
             },
             ProxyGroupConfig {
                 name: "Auto".into(),
@@ -82,6 +86,8 @@ fn test_end_to_end_clash_generation() {
                 url: Some("http://www.gstatic.com/generate_204".into()),
                 interval: Some(300),
                 tolerance: None,
+                icon: None,
+                policy_only: false,
             },
         ],
         rule_sets: vec![RuleSetSource {
@@ -126,10 +132,11 @@ fn test_end_to_end_clash_generation() {
     assert_eq!(proxies[1].get("type").unwrap().as_str().unwrap(), "trojan");
 
     let groups = yaml.get("proxy-groups").unwrap().as_sequence().unwrap();
-    assert_eq!(groups.len(), 2);
+    assert!(groups.len() >= 2);
 
     let rules = yaml.get("rules").unwrap().as_sequence().unwrap();
-    assert!(rules.len() >= 4);
+    // Inline rules are now in rule-provider payload, rules section has RULE-SET + MATCH
+    assert!(rules.len() >= 2);
     assert_eq!(rules.last().unwrap().as_str().unwrap(), "MATCH,Proxy");
     assert_eq!(yaml.get("mixed-port").unwrap().as_u64().unwrap(), 7890);
 }
@@ -147,6 +154,8 @@ fn test_rule_providers_mode() {
             url: None,
             interval: None,
             tolerance: None,
+            icon: None,
+            policy_only: false,
         }],
         rule_sets: vec![
             RuleSetSource {
@@ -201,6 +210,8 @@ fn test_request_url_encoding_roundtrip() {
             url: None,
             interval: None,
             tolerance: None,
+            icon: None,
+            policy_only: false,
         }],
         rule_sets: vec![
             RuleSetSource {
@@ -751,6 +762,8 @@ fn test_list_rule_set_through_pipeline() {
             url: None,
             interval: None,
             tolerance: None,
+            icon: None,
+            policy_only: false,
         }],
         rule_sets: vec![RuleSetSource {
             source: "https://example.com/rules.list".into(),
@@ -778,12 +791,34 @@ fn test_list_rule_set_through_pipeline() {
 
     let output = convert(input).unwrap();
     let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    // Inline content now becomes a type:inline rule-provider with payload
+    let providers = yaml
+        .get("rule-providers")
+        .expect("should have rule-providers");
+    let providers = providers.as_mapping().unwrap();
+    assert!(!providers.is_empty());
+    // Check one provider has type: inline with a payload containing google.com
+    let has_inline = providers.iter().any(|(_, v)| {
+        v.get("type").and_then(|t| t.as_str()) == Some("inline")
+            && v.get("payload")
+                .and_then(|p| p.as_sequence())
+                .map(|seq| {
+                    seq.iter()
+                        .any(|e| e.as_str().is_some_and(|s| s.contains("google.com")))
+                })
+                .unwrap_or(false)
+    });
+    assert!(
+        has_inline,
+        "expected an inline provider with google.com in payload"
+    );
+    // Rules section should have RULE-SET references, not raw domain rules
     let rules = yaml.get("rules").unwrap().as_sequence().unwrap();
-    // Should have 2 domain rules + MATCH
-    assert!(rules.len() >= 3);
-    let rule_strs: Vec<&str> = rules.iter().map(|r| r.as_str().unwrap()).collect();
-    assert!(rule_strs.iter().any(|r| r.contains("google.com")));
-    assert!(rule_strs.iter().any(|r| r.contains("youtube.com")));
+    assert!(
+        rules
+            .iter()
+            .any(|r| r.as_str().unwrap().starts_with("RULE-SET,"))
+    );
 }
 
 // ---------------------------------------------------------------------------

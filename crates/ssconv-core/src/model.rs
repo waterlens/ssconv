@@ -401,6 +401,7 @@ pub enum RuleType {
     SrcPort,
     DstPort,
     ProcessName,
+    IpAsn,
     RuleSet,
     Match,
 }
@@ -419,6 +420,7 @@ impl RuleType {
             Self::SrcPort => "SRC-PORT",
             Self::DstPort => "DST-PORT",
             Self::ProcessName => "PROCESS-NAME",
+            Self::IpAsn => "IP-ASN",
             Self::RuleSet => "RULE-SET",
             Self::Match => "MATCH",
         }
@@ -437,6 +439,7 @@ impl RuleType {
             "SRC-PORT" => Some(Self::SrcPort),
             "DST-PORT" => Some(Self::DstPort),
             "PROCESS-NAME" => Some(Self::ProcessName),
+            "IP-ASN" => Some(Self::IpAsn),
             "RULE-SET" => Some(Self::RuleSet),
             "MATCH" => Some(Self::Match),
             _ => None,
@@ -481,6 +484,17 @@ pub struct ProxyGroupConfig {
     pub interval: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tolerance: Option<u64>,
+    /// Optional icon URL for this group
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// If true, this is an auto-created per-service group.
+    /// Only `extra_proxies` are included — no proxy nodes or other groups.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub policy_only: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !v
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -563,6 +577,9 @@ pub struct ClashOptions {
     pub external_controller: String,
     #[serde(default)]
     pub dns: Option<DnsConfig>,
+    /// Icon style for auto-resolved group icons: "color", "mini", "qure"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_style: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -583,6 +600,7 @@ impl Default for ClashOptions {
             log_level: default_log_level(),
             external_controller: default_external_controller(),
             dns: None,
+            icon_style: None,
         }
     }
 }

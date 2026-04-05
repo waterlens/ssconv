@@ -1,0 +1,74 @@
+# ssconv-frontend
+
+A lightweight rule-set explorer and request builder for the ssconv backend.
+
+## Features
+
+- Browse available rule sets with search and category filtering
+- Highlighted major groups (China, GlobalMedia, Apple, Google, OpenAI, etc.)
+- Compose conversion requests visually
+- Generate:
+  - Backend URL with encoded `q` parameter
+  - CLI command example
+  - Raw `q` payload for sharing
+- Copy-to-clipboard for all outputs
+- Zero build step — pure HTML/CSS/JS
+
+## Quick Start
+
+Serve the directory with any static file server:
+
+```bash
+# Python
+python3 -m http.server 8080 -d ssconv-frontend
+
+# Node.js (npx)
+npx serve ssconv-frontend
+
+# Or just open index.html directly (note: fetch for rulesets.json
+# requires a server due to CORS on file:// protocol)
+```
+
+Then open http://localhost:8080 in your browser.
+
+## Architecture
+
+- **`index.html`** — Single-page app with embedded CSS and JS
+- **`rulesets.json`** — Curated metadata index of available rule sets
+
+No build step, no node_modules, no framework. The encoding logic
+(JSON → DEFLATE → base64url) uses the browser's native `CompressionStream`
+API to match the backend's `flate2` + `base64url` encoding exactly.
+
+## Rule Set Metadata
+
+The `rulesets.json` file contains a curated list of rule sets with:
+
+- `name` — display name
+- `source` — backend shorthand value (e.g. `Clash:Apple`, `geosite:google`)
+- `family` — source family (Clash, Surge, AdGuard, MetaRules, etc.)
+- `category` — functional grouping (Big Tech, Video, AI, etc.)
+- `highlight` — whether this is a major/important rule set
+- `tags` — search keywords
+- `inlineOnly` — if true, forces inline mode (e.g. AdGuard sources)
+
+To add new rule sets, edit `rulesets.json`.
+
+## Generated Request Format
+
+The frontend generates requests matching the backend `ConversionRequest` schema:
+
+```json
+{
+  "target": "clash",
+  "subscriptions": ["https://example.com/sub"],
+  "rule_sets": [
+    {"source": "Clash:Apple", "policy": "Proxy", "inline": false},
+    {"source": "AdGuard:Advertising", "policy": "REJECT", "inline": true}
+  ],
+  "final_policy": "Proxy",
+  "clash_options": {"icon_style": "color"}
+}
+```
+
+The `q` parameter encoding is: `BASE64URL(DEFLATE_RAW(JSON))`.

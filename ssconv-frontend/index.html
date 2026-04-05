@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ssconv - Subscription Converter</title>
+<script src="https://cdn.jsdelivr.net/npm/jquery@3/dist/jquery.min.js"></script>
+<style>
+:root, [data-theme="light"] {
+  --bg:#f6f8fa; --surface:#fff; --surface2:#f0f2f5;
+  --border:#d0d7de; --text:#1f2328; --text2:#656d76;
+  --accent:#0969da; --accent2:#1a7f37; --warn:#9a6700; --danger:#cf222e;
+  --tag-bg:#eef1f5; --sel-bg:#dafbe1; --sel-border:#1a7f37;
+  --shadow:0 1px 3px rgba(0,0,0,.08);
+}
+[data-theme="dark"] {
+  --bg:#0d1117; --surface:#161b22; --surface2:#1c2129;
+  --border:#30363d; --text:#e6edf3; --text2:#8b949e;
+  --accent:#58a6ff; --accent2:#3fb950; --warn:#d29922; --danger:#f85149;
+  --tag-bg:#1f2937; --sel-bg:#0f2d1a; --sel-border:#238636;
+  --shadow:0 1px 3px rgba(0,0,0,.3);
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.5;transition:background .2s,color .2s}
+.container{max-width:960px;margin:0 auto;padding:16px}
+.hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.hdr h1{font-size:1.4rem;font-weight:600} .hdr h1 span{color:var(--accent)}
+.hdr .sub{color:var(--text2);font-size:.82rem}
+.tbtn{padding:5px 12px;border-radius:6px;cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:.78rem;font-family:inherit}
+.tbtn:hover{border-color:var(--accent)}
+h2{font-size:1rem;font-weight:600;margin:0 0 10px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px;box-shadow:var(--shadow)}
+label{display:block;font-size:.78rem;color:var(--text2);margin-bottom:3px;font-weight:500}
+input[type="text"],input[type="url"],select{width:100%;padding:7px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.84rem;font-family:inherit;outline:none}
+input:focus,select:focus{border-color:var(--accent)}
+.fr{margin-bottom:10px} .fri{display:flex;gap:10px;margin-bottom:10px} .fri>*{flex:1}
+.cfg{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:700px){.cfg{grid-template-columns:1fr}}
+.btn{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);color:var(--text);font-size:.78rem;cursor:pointer;font-family:inherit;white-space:nowrap;transition:border-color .15s,color .15s}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn-sm{padding:3px 8px;font-size:.72rem}
+.btn-copy.copied{border-color:var(--accent2);color:var(--accent2)}
+
+.search-box{position:relative;margin-bottom:10px}
+.search-box input{padding-left:30px;width:100%}
+.si{position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:.8rem;opacity:.45;pointer-events:none}
+
+.cat-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+.cat-tab{padding:2px 9px;border-radius:20px;font-size:.72rem;cursor:pointer;background:var(--surface2);border:1px solid var(--border);color:var(--text2);user-select:none}
+.cat-tab:hover{border-color:var(--accent);color:var(--text)}
+.cat-tab.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.cat-tab .cnt{opacity:.7;margin-left:2px}
+
+.rule-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:4px;max-height:360px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.rc{display:flex;align-items:center;gap:5px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;cursor:pointer;background:var(--surface);user-select:none;min-height:30px}
+.rc:hover{border-color:var(--accent);background:var(--surface2)}
+.rc.sel{border-color:var(--sel-border);background:var(--sel-bg)}
+.rc.hl{border-left:3px solid var(--warn)}
+.rc.hl.sel{border-left:3px solid var(--accent2)}
+.rn{font-size:.78rem;font-weight:500;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rcat{font-size:.58rem;padding:1px 5px;border-radius:4px;background:var(--tag-bg);color:var(--text2);font-weight:500;flex-shrink:0;cursor:default}
+.rpre{font-size:.55rem;padding:1px 4px;border-radius:3px;background:var(--accent);color:#fff;flex-shrink:0;max-width:50px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:default}
+.rpol{font-size:.5rem;padding:1px 4px;border-radius:3px;flex-shrink:0;font-weight:600;cursor:default}
+.rpol-proxy{background:#dbeafe;color:#1e40af} [data-theme="dark"] .rpol-proxy{background:#1e3a5f;color:#93c5fd}
+.rpol-direct{background:#d1fae5;color:#065f46} [data-theme="dark"] .rpol-direct{background:#064e3b;color:#6ee7b7}
+.rpol-reject{background:#fee2e2;color:#991b1b} [data-theme="dark"] .rpol-reject{background:#450a0a;color:#fca5a5}
+.chk{width:13px;height:13px;border:2px solid var(--border);border-radius:3px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:.6rem}
+.rc.sel .chk{border-color:var(--accent2);background:var(--accent2);color:#fff}
+.rc.sel .chk::after{content:'\2713'}
+.ss{margin-top:8px;padding:6px 10px;border-radius:6px;background:var(--surface2);border:1px solid var(--border);font-size:.78rem}
+.sc{color:var(--accent2);font-weight:600}
+
+/* Selected panel header */
+.sel-hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.sel-hdr h2{margin:0}
+.sel-actions{display:flex;gap:4px}
+
+.st{width:100%;border-collapse:collapse}
+.st td{padding:3px 6px;font-size:.78rem;border-bottom:1px solid var(--border);vertical-align:middle}
+.st .sn{font-weight:500} .st .ss2{font-family:monospace;font-size:.7rem;color:var(--text2)}
+.st select{padding:2px 6px;font-size:.72rem;border-radius:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text)}
+.st .srm{cursor:pointer;color:var(--danger);font-size:.8rem;padding:2px 6px;border:none;background:none;line-height:1}
+.st .srm:hover{color:var(--text)}
+.st input[type="checkbox"]{width:14px;height:14px;accent-color:var(--accent2);cursor:pointer;vertical-align:middle}
+
+.fnote{margin-top:6px;font-size:.72rem;color:var(--text2)}
+.ft{display:inline-block;padding:0 5px;border-radius:3px;font-weight:500}
+.ft.w{background:#f8d7da;color:var(--danger)} [data-theme="dark"] .ft.w{background:#3b1f1f}
+.ft.ok{background:var(--tag-bg);color:var(--accent)}
+
+.ob{position:relative;margin-bottom:10px}
+.ob pre{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:10px 12px;padding-right:60px;font-size:.74rem;font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow-y:auto;color:var(--text);line-height:1.5}
+.ob .btn-copy{position:absolute;top:6px;right:6px}
+.ol{font-size:.72rem;color:var(--text2);margin-bottom:3px;font-weight:500}
+.empty{padding:28px 20px;text-align:center;color:var(--text2);font-size:.82rem}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="hdr">
+    <div><h1><span>ssconv</span> Request Builder</h1><div class="sub">Browse rule sets, compose requests, generate backend URLs and CLI commands</div></div>
+    <button class="tbtn" id="themeToggle">Dark</button>
+  </div>
+
+  <div class="panel">
+    <h2>Rule Sets</h2>
+    <div class="search-box"><span class="si">&#x1F50D;</span><input type="text" id="search" placeholder="Search rules..." autocomplete="off"></div>
+    <div class="cat-tabs" id="catTabs"></div>
+    <div class="rule-list" id="ruleList"></div>
+    <div class="ss"><span class="sc" id="selCount">0</span> selected</div>
+  </div>
+
+  <div class="panel" id="selPanel" style="display:none">
+    <div class="sel-hdr">
+      <h2>Selected Rules &amp; Policies</h2>
+      <div class="sel-actions">
+        <button class="btn btn-sm" id="chkAll" title="Check all rows">All</button>
+        <button class="btn btn-sm" id="chkNone" title="Uncheck all rows">None</button>
+        <button class="btn btn-sm" id="chkInvert" title="Invert checks">Invert</button>
+        <button class="btn btn-sm" id="rmChecked" title="Remove checked rows from selection" style="color:var(--danger)">Remove checked</button>
+      </div>
+    </div>
+    <table class="st"><tbody id="selBody"></tbody></table>
+  </div>
+
+  <div class="cfg">
+    <div class="panel">
+      <h2>Configuration</h2>
+      <div class="fr"><label>Subscription URL(s) <span style="color:var(--text2)">(pipe-separated)</span></label><input type="url" id="subUrl" placeholder="https://example.com/your-subscription-url"></div>
+      <div class="fri">
+        <div><label>Source Family</label><select id="sourceFamily"><option value="Clash">Clash (YAML)</option><option value="Surge">Surge (.list)</option><option value="Loon">Loon (.list)</option><option value="QuantumultX">QuantumultX (.list)</option><option value="Shadowrocket">Shadowrocket (.list)</option><option value="AdGuard">AdGuard (.txt, inline only)</option></select></div>
+        <div><label>Final Policy</label><select id="finalPolicy"><option value="Proxy">Proxy</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select></div>
+      </div>
+      <div class="fri">
+        <div><label>Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="inline">Inline</option></select></div>
+        <div><label>Icon Style</label><select id="iconStyle"><option value="">None</option><option value="color">Color</option><option value="mini">Mini</option><option value="qure">Qure</option></select></div>
+      </div>
+      <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:3000" value="http://127.0.0.1:3000"></div>
+      <div class="fnote" id="familyNote"></div>
+    </div>
+    <div class="panel">
+      <h2>Generated Output</h2>
+      <div id="out"><p class="empty">Select rule sets and enter a subscription URL to generate output.</p></div>
+    </div>
+  </div>
+</div>
+
+<script>
+let allRules=[], selected=new Map(), activeCat='All';
+
+const POLICY_TIPS={
+  'Proxy':'Route through proxy server',
+  'DIRECT':'Connect directly, bypass proxy',
+  'REJECT':'Block / reject the connection'
+};
+const CAT_TIPS={
+  'Ad Blocking':'Advertising and tracking domains to block',
+  'Global':'International services and websites',
+  'Global Media':'International streaming and media services',
+  'Domestic':'China mainland aggregate rules and presets',
+  'Media':'Combined media rules (global + domestic)',
+  'Gaming':'Game platforms and services',
+  'Apple':'Apple ecosystem services',
+  'Microsoft':'Microsoft ecosystem services',
+  'Google':'Google ecosystem services',
+  'Reject':'Rules for blocking unwanted traffic',
+  'Other':'Developer tools, DNS, LAN, etc.',
+};
+
+$.getJSON('rulesets.json').done(d=>{allRules=d}).always(()=>{buildTabs();render();updateNote();bindEvents()});
+
+// Theme
+function setTheme(t){$('html').attr('data-theme',t);$('#themeToggle').text(t==='light'?'Dark':'Light');localStorage.setItem('ssconv-theme',t)}
+$(()=>{setTheme(localStorage.getItem('ssconv-theme')||'light');$('#themeToggle').on('click',()=>setTheme($('html').attr('data-theme')==='light'?'dark':'light'))});
+
+// Categories
+function buildTabs(){
+  const cats=new Map([['All',allRules.length],['Highlighted',allRules.filter(r=>r.highlight).length]]);
+  allRules.forEach(r=>cats.set(r.category,(cats.get(r.category)||0)+1));
+  const $t=$('#catTabs').empty();
+  cats.forEach((n,c)=>{
+    const tip=CAT_TIPS[c]||c;
+    $('<div>',{class:'cat-tab'+(c===activeCat?' active':''),title:tip})
+      .html(esc(c)+'<span class="cnt">'+n+'</span>')
+      .on('click',()=>{activeCat=c;buildTabs();render()})
+      .appendTo($t);
+  });
+}
+
+// Filtered list
+function getFiltered(){
+  const q=$('#search').val().toLowerCase();
+  return allRules.filter(r=>{
+    if(activeCat==='Highlighted'&&!r.highlight)return false;
+    if(activeCat!=='All'&&activeCat!=='Highlighted'&&r.category!==activeCat)return false;
+    if(q&&!r.name.toLowerCase().includes(q)&&!(r.tags||[]).some(t=>t.includes(q)))return false;
+    return true;
+  });
+}
+
+function polClass(p){return p==='REJECT'?'rpol rpol-reject':p==='DIRECT'?'rpol rpol-direct':'rpol rpol-proxy'}
+
+// Render — stable sort: highlighted first, then alpha. Never reorder by selection.
+function render(){
+  let f=getFiltered();
+  f.sort((a,b)=>{
+    const ha=a.highlight?0:1,hb=b.highlight?0:1;
+    if(ha!==hb)return ha-hb;
+    return a.name.localeCompare(b.name);
+  });
+  const $l=$('#ruleList').empty();
+  if(!f.length){$l.html('<div class="empty">No matching rule sets</div>');return}
+  f.forEach(r=>{
+    const s=selected.has(r.name);
+    const pol=s?selected.get(r.name).policy:(r.policy||'Proxy');
+    const polTip=POLICY_TIPS[pol]||pol;
+    const catTip=CAT_TIPS[r.category]||r.category;
+    const pre=r.preset?'<span class="rpre" title="Preset source: '+esc(r.preset)+'">'+esc(r.preset)+'</span>':'';
+    $('<div>',{class:'rc'+(r.highlight?' hl':'')+(s?' sel':''),'data-name':r.name})
+      .html('<div class="chk"></div><span class="rn" title="'+esc(r.name)+'">'+esc(r.name)+'</span>'+pre
+        +'<span class="'+polClass(pol)+'" title="Default policy: '+esc(polTip)+'">'+esc(pol)+'</span>'
+        +'<span class="rcat" title="'+esc(catTip)+'">'+esc(r.category)+'</span>')
+      .on('click',function(){toggle($(this).data('name'))})
+      .appendTo($l);
+  });
+  $('#selCount').text(selected.size);
+  renderSel();
+}
+
+function toggle(name){
+  if(selected.has(name))selected.delete(name);
+  else{
+    const m=allRules.find(r=>r.name===name);
+    selected.set(name,{policy:m?.policy||'Proxy',preset:m?.preset||null});
+  }
+  render();gen();
+}
+
+// Bulk actions — operate on checked rows in the Selected table
+function selCheckAll(){$('#selBody input[type=checkbox]').prop('checked',true)}
+function selCheckNone(){$('#selBody input[type=checkbox]').prop('checked',false)}
+function selCheckInvert(){$('#selBody input[type=checkbox]').each(function(){$(this).prop('checked',!$(this).prop('checked'))})}
+function selRemoveChecked(){
+  $('#selBody input[type=checkbox]:checked').each(function(){
+    selected.delete($(this).closest('tr').data('name'));
+  });
+  render();gen();
+}
+
+// Selected table
+function renderSel(){
+  const $p=$('#selPanel'),$b=$('#selBody').empty();
+  if(!selected.size){$p.hide();return}
+  $p.show();
+  const fam=$('#sourceFamily').val();
+  selected.forEach((v,name)=>{
+    const src=v.preset||fam+':'+name;
+    const $tr=$('<tr>',{'data-name':name});
+    $tr.append($('<td>').append($('<input>',{type:'checkbox',checked:true,title:'Check to include in bulk actions'})));
+    $tr.append($('<td>',{class:'sn'}).text(name));
+    $tr.append($('<td>',{class:'ss2',title:'Resolved source: '+src}).text(src));
+    const $sel=$('<select>',{title:'Policy for this rule set'}).html('<option>Proxy</option><option>DIRECT</option><option>REJECT</option>').val(v.policy)
+      .on('change',function(){v.policy=$(this).val();render();gen()});
+    $tr.append($('<td>').append($sel));
+    $tr.append($('<td>').append($('<button>',{class:'srm',title:'Remove from selection'}).text('\u2715').on('click',()=>{selected.delete(name);render();gen()})));
+    $b.append($tr);
+  });
+}
+
+// Family note
+function updateNote(){
+  const f=$('#sourceFamily').val();
+  if(f==='AdGuard'){$('#familyNote').html('<span class="ft w">AdGuard</span> .txt requires inline mode. Forced to inline.');$('#mode').val('inline')}
+  else{const ext=f==='Clash'?'.yaml':'.list';$('#familyNote').html('Rules use <span class="ft ok">'+esc(f)+':Name</span> shorthand ('+ext+'). Preset rules keep their own source.')}
+}
+
+// Output
+function opts(){
+  const prefix=$('#sourceFamily').val();
+  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',iconStyle:$('#iconStyle').val(),subUrl:$('#subUrl').val().trim(),base:$('#backendUrl').val().trim()||'http://127.0.0.1:3000',finalPolicy:$('#finalPolicy').val()};
+}
+
+function buildSimpleUrl(){
+  const o=opts(),p=new URLSearchParams();
+  p.set('target','clash');
+  if(o.subUrl)p.set('sub',o.subUrl);
+  const parts=[];
+  selected.forEach((v,name)=>{parts.push((v.preset||o.prefix+':'+name)+'>'+v.policy)});
+  if(parts.length)p.set('rules',parts.join(','));
+  if(o.finalPolicy!=='DIRECT')p.set('final',o.finalPolicy);
+  if(o.inline)p.set('inline','true');
+  if(o.iconStyle)p.set('icon_style',o.iconStyle);
+  return o.base+'/convert?'+p.toString();
+}
+
+function buildReqObj(){
+  const o=opts(),req={target:'clash'};
+  if(o.subUrl)req.subscriptions=o.subUrl.split('|').map(s=>s.trim()).filter(Boolean);
+  const rs=[];
+  selected.forEach((v,name)=>{
+    const e={source:v.preset||o.prefix+':'+name,policy:v.policy};
+    if(o.inline)e.inline=true;
+    rs.push(e);
+  });
+  if(rs.length)req.rule_sets=rs;
+  if(o.finalPolicy!=='DIRECT')req.final_policy=o.finalPolicy;
+  if(o.iconStyle)req.clash_options={icon_style:o.iconStyle};
+  return req;
+}
+
+function buildCli(){
+  const o=opts(),parts=['ssconv convert'];
+  if(o.subUrl)o.subUrl.split('|').map(s=>s.trim()).filter(Boolean).forEach(s=>parts.push('  --sub "'+s+'"'));
+  selected.forEach((v,name)=>{parts.push('  --rule "'+(v.preset||o.prefix+':'+name)+'>'+v.policy+'"')});
+  if(o.inline)parts.push('  --inline-rules');
+  if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+o.finalPolicy);
+  if(o.iconStyle)parts.push('  --icon-style '+o.iconStyle);
+  return parts.join(' \\\n');
+}
+
+async function encodeQ(req){
+  const bytes=new TextEncoder().encode(JSON.stringify(req));
+  const cs=new CompressionStream('deflate-raw'),w=cs.writable.getWriter();w.write(bytes);w.close();
+  const reader=cs.readable.getReader(),chunks=[];
+  for(;;){const{done,value}=await reader.read();if(done)break;chunks.push(value)}
+  let len=0;chunks.forEach(c=>len+=c.length);
+  const out=new Uint8Array(len);let off=0;chunks.forEach(c=>{out.set(c,off);off+=c.length});
+  let bin='';out.forEach(b=>bin+=String.fromCharCode(b));
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+
+async function gen(){
+  const $o=$('#out');
+  if(!$('#subUrl').val().trim()&&!selected.size){$o.html('<p class="empty">Select rule sets and enter a subscription URL to generate output.</p>');return}
+  const simple=buildSimpleUrl(),cli=buildCli();
+  let qUrl;try{qUrl=opts().base+'/convert?q='+await encodeQ(buildReqObj())}catch{qUrl='(encoding error)'}
+  $o.html(oB('Backend URL (query params)','oU')+oB('Backend URL (encoded q)','oQ')+oB('CLI Command','oC'));
+  $('#oU').text(simple);$('#oQ').text(qUrl);$('#oC').text(cli);
+}
+function oB(l,id){return'<div class="ob"><div class="ol">'+esc(l)+'</div><pre id="'+id+'"></pre><button class="btn btn-sm btn-copy" data-target="'+id+'">Copy</button></div>'}
+
+$(document).on('click','.btn-copy',function(){
+  const $b=$(this),txt=$('#'+$b.data('target')).text();
+  navigator.clipboard.writeText(txt).then(()=>{$b.text('Copied!').addClass('copied');setTimeout(()=>$b.text('Copy').removeClass('copied'),1500)});
+});
+
+function bindEvents(){
+  $('#search').on('input',render);
+  $('#sourceFamily').on('change',()=>{updateNote();renderSel();gen()});
+  $('#subUrl,#finalPolicy,#mode,#iconStyle,#backendUrl').on('change input',gen);
+  $('#chkAll').on('click',selCheckAll);
+  $('#chkNone').on('click',selCheckNone);
+  $('#chkInvert').on('click',selCheckInvert);
+  $('#rmChecked').on('click',selRemoveChecked);
+}
+function esc(s){return $('<span>').text(s).html()}
+</script>
+</body>
+</html>

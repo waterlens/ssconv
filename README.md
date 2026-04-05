@@ -83,6 +83,27 @@ ssconv convert \
   --rule "geosite:google>Proxy" \
   --final-policy Proxy
 
+# With blackmatrix7 shorthand (provider mode, default)
+ssconv convert \
+  --sub "https://example.com/sub" \
+  --rule "Clash:Apple>Proxy" \
+  --rule "Surge:GlobalMedia>Proxy" \
+  --final-policy DIRECT
+
+# AdGuard rules (require inline mode)
+ssconv convert \
+  --sub "https://example.com/sub" \
+  --rule "AdGuard:Advertising>REJECT" \
+  --inline-rules \
+  --final-policy DIRECT
+
+# With group icons
+ssconv convert \
+  --sub "https://example.com/sub" \
+  --rule "Clash:Apple>Proxy" \
+  --icon-style color \
+  --final-policy DIRECT
+
 # Output to file
 ssconv convert --sub "https://example.com/sub" -o config.yaml
 
@@ -130,6 +151,7 @@ GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy,geoip:cn>DIRE
 | `final`   | Fallback policy (default: `DIRECT`) | `Proxy` |
 | `groups`  | Proxy groups in `name:type` format, comma-separated | `Proxy:select,Auto:url-test` |
 | `inline`  | Inline rules instead of rule-providers (`true`/`false`) | `true` |
+| `icon_style` | Icon style for group icons: `color`, `mini`, `qure` | `color` |
 | `port`    | Clash mixed-port | `7891` |
 
 #### Full Mode (compressed JSON blob)
@@ -153,7 +175,10 @@ The `q` parameter contains `BASE64URL(DEFLATE(JSON))` where the JSON is a
   ],
   "rule_sets": [
     {"source": "geosite:google", "policy": "Proxy", "behavior": "domain"},
-    {"source": "geoip:cn", "policy": "DIRECT", "behavior": "ipcidr"}
+    {"source": "geoip:cn", "policy": "DIRECT", "behavior": "ipcidr"},
+    {"source": "Clash:Apple", "policy": "DIRECT"},
+    {"source": "Surge:GlobalMedia", "policy": "Proxy"},
+    {"source": "AdGuard:Advertising", "policy": "REJECT", "inline": true}
   ],
   "final_policy": "Proxy",
   "clash_options": {
@@ -215,29 +240,73 @@ or embedded in other tools.
 
 ## Rule System
 
-### Presets
+### Unified `rule_set` Model
 
-ssconv expands shorthand presets to full URLs from
-[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat):
+All rule sources use a single `rule_set` model. The `source` field accepts:
 
-| Preset | Expands to | Behavior |
-|--------|-----------|----------|
-| `geosite:google` | `.../meta/geo/geosite/google.yaml` | domain |
-| `geosite:cn` | `.../meta/geo/geosite/cn.yaml` | domain |
-| `geoip:cn` | `.../meta/geo/geoip/cn.yaml` | ipcidr |
-| `geoip:private` | `.../meta/geo/geoip/private.yaml` | ipcidr |
+**A. Raw URLs**
+```
+https://example.com/custom/openai.yaml
+```
 
-Any URL can also be used directly as a rule source.
+**B. MetaCubeX/meta-rules-dat presets**
+
+| Preset | Expands to | Default behavior |
+|--------|-----------|-----------------|
+| `geosite:<name>` | `.../meta/geo/geosite/<name>.yaml` | domain |
+| `geoip:<name>` | `.../meta/geo/geoip/<name>.yaml` | ipcidr |
+| `asn:<name>` | `.../meta/geo/asn/<name>.yaml` | ipcidr |
+
+**C. blackmatrix7/ios_rule_script shorthand**
+
+| Source | URL template | Format | Provider mode |
+|--------|-------------|--------|---------------|
+| `Clash:<Name>` | `.../rule/Clash/<Name>/<Name>.yaml` | Clash YAML | yes |
+| `Surge:<Name>` | `.../rule/Surge/<Name>/<Name>.list` | classical .list | yes |
+| `Loon:<Name>` | `.../rule/Loon/<Name>/<Name>.list` | classical .list | yes |
+| `QuantumultX:<Name>` | `.../rule/QuantumultX/<Name>/<Name>.list` | classical .list | yes |
+| `Shadowrocket:<Name>` | `.../rule/Shadowrocket/<Name>/<Name>.list` | classical .list | yes |
+| `AdGuard:<Name>` | `.../rule/AdGuard/<Name>/<Name>.txt` | AdGuard .txt | **inline only** |
+
+Examples:
+- `Clash:Apple` → `https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Apple/Apple.yaml`
+- `Surge:GlobalMedia` → `https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/GlobalMedia/GlobalMedia.list`
+- `AdGuard:Advertising` → `https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/AdGuard/Advertising/Advertising.txt`
+
+### Source Family Format Handling
+
+- **Clash YAML**: Best fit for rule-provider mode. Used directly.
+- **Surge / Loon / QuantumultX / Shadowrocket .list**: Classical text rules.
+  Safe for provider mode. Inline parsing handles typed classical rules.
+- **AdGuard .txt**: Distinct format using `||domain^` patterns, exception rules
+  (`@@`), regex, and element hiding. Only the safe domain-blocking subset is
+  converted to `DOMAIN-SUFFIX` rules. Exception rules, regex, and CSS selectors
+  are skipped. **AdGuard sources require inline mode** (`inline: true`) — they
+  cannot be used as Mihomo rule-providers because their format is incompatible.
 
 ### Rule Modes
 
-- **Rule-provider mode** (default): Rule-set URLs are referenced as Clash
+- **Rule-provider mode** (default): Rule-set URLs are emitted as Clash
   `rule-providers` in the output. The Clash client fetches them at runtime.
-  No rule content needs to be fetched during conversion.
+  No rule content needs to be fetched during conversion. The converter is
+  stateless for rule handling in this mode.
 
 - **Inline mode** (`--inline-rules` or `"inline": true`): Rule-set content is
   fetched, parsed, and compiled directly into the `rules` section of the output.
-  The Clash client does not need to fetch anything at runtime.
+  Required for AdGuard sources. Use for self-contained configs.
+
+### Group Icons
+
+Proxy groups can optionally include icon URLs. Icons are resolved using
+[blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)
+icon assets.
+
+- **Icon styles**: `color` (default), `mini`, `qure` — set via `--icon-style`
+  or `icon_style` in `clash_options`
+- **Resolution order**: explicit `icon` field on group > inferred from group
+  name > no icon
+- **Fallback**: If no icon matches, the group is emitted without an `icon`
+  field. Conversion never fails due to missing icons.
 
 ### Caching & Fallback
 

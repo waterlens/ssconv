@@ -1,4 +1,5 @@
 use crate::error::{Result, SsconvError};
+use crate::icon::{self, IconStyle};
 use crate::model::*;
 use crate::pipeline::PipelineOutput;
 use crate::rule;
@@ -41,56 +42,137 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     let proxies: Vec<Value> = output.nodes.iter().map(proxy_to_value).collect();
     config.insert(Value::String("proxies".into()), Value::Sequence(proxies));
 
-    // Proxy groups
-    let node_names: Vec<String> = output.nodes.iter().map(|n| n.name.clone()).collect();
-    let groups: Vec<Value> = output
+    // Icon style
+    let icon_style = output
+        .request
+        .clash_options
+        .icon_style
+        .as_deref()
+        .and_then(IconStyle::parse)
+        .unwrap_or_default();
+
+    // Auto-create per-service proxy-groups for each rule set.
+    // Each rule routes to a group named after the source (e.g. "Apple" for "Clash:Apple").
+    // The policy (e.g. "Proxy") becomes the default selection in that group.
+    let existing_group_names: std::collections::HashSet<String> = output
         .request
         .proxy_groups
         .iter()
-        .map(|g| group_to_value(g, &node_names, &output.request.proxy_groups))
+        .map(|g| g.name.clone())
+        .collect();
+
+    let mut all_groups = output.request.proxy_groups.clone();
+    let mut seen_group_names: std::collections::HashSet<String> = existing_group_names;
+    let mut rewritten_rule_sets: Vec<RuleSetSource> = Vec::new();
+
+    for rs in &output.request.rule_sets {
+        let group_name = rule::group_name_from_source(&rs.source);
+
+        if seen_group_names.insert(group_name.clone()) {
+            let mut extras = vec![rs.policy.clone()];
+            for opt in &["Proxy", "DIRECT", "REJECT"] {
+                if *opt != rs.policy.as_str() {
+                    extras.push(opt.to_string());
+                }
+            }
+            all_groups.push(ProxyGroupConfig {
+                name: group_name.clone(),
+                group_type: ProxyGroupType::Select,
+                filter: None,
+                extra_proxies: extras,
+                url: None,
+                interval: None,
+                tolerance: None,
+                icon: None,
+                policy_only: true,
+            });
+        }
+
+        rewritten_rule_sets.push(RuleSetSource {
+            source: rs.source.clone(),
+            policy: group_name,
+            behavior: rs.behavior.clone(),
+            inline: rs.inline,
+        });
+    }
+
+    // Proxy groups
+    let node_names: Vec<String> = output.nodes.iter().map(|n| n.name.clone()).collect();
+    let groups: Vec<Value> = all_groups
+        .iter()
+        .map(|g| group_to_value(g, &node_names, &all_groups, &icon_style))
         .collect();
     config.insert(
         Value::String("proxy-groups".into()),
         Value::Sequence(groups),
     );
 
-    // Rule providers (for non-inline rule sets)
+    // Rule providers: http for remote, inline (with payload) for inlined content
     let mut rule_providers = Mapping::new();
     let mut rules: Vec<Value> = Vec::new();
 
-    for rs in &output.request.rule_sets {
+    // Build a map of inline content keyed by source
+    let inline_content: std::collections::HashMap<String, &str> = output
+        .rule_set_contents
+        .iter()
+        .map(|(rs, content)| (rs.source.clone(), content.as_str()))
+        .collect();
+
+    for rs in &rewritten_rule_sets {
+        rule::validate_rule_source(rs)?;
+        let (url, behavior) = rule::resolve_rule_source(rs);
+        let format = rule::rule_format(&rs.source);
+        let provider_name = rule::rule_provider_name(&rs.source);
+
+        let mut provider = Mapping::new();
+        insert_str_val(&mut provider, "behavior", behavior.as_str());
+
         if rs.inline {
-            // Inline rules were already compiled
+            // Inline provider: embed content in payload field
+            if let Some(content) = inline_content.get(&rs.source) {
+                insert_str_val(&mut provider, "type", "inline");
+                // Parse the content into a payload sequence
+                let payload = build_inline_payload(content, &rs.source)?;
+                provider.insert(Value::String("payload".into()), payload);
+            } else {
+                // Fallback to http if content wasn't fetched
+                insert_str_val(&mut provider, "type", "http");
+                insert_str_val(&mut provider, "format", format);
+                insert_str_val(&mut provider, "url", &url);
+                insert_str_val(
+                    &mut provider,
+                    "path",
+                    &format!("./ruleset/{provider_name}.{format}"),
+                );
+                provider.insert(
+                    Value::String("interval".into()),
+                    Value::Number(86400i64.into()),
+                );
+            }
         } else {
-            let (url, behavior) = rule::resolve_rule_source(rs);
-            let provider_name = rule::rule_provider_name(&rs.source);
-            let mut provider = Mapping::new();
+            // Remote provider
             insert_str_val(&mut provider, "type", "http");
-            insert_str_val(&mut provider, "behavior", behavior.as_str());
+            insert_str_val(&mut provider, "format", format);
             insert_str_val(&mut provider, "url", &url);
             insert_str_val(
                 &mut provider,
                 "path",
-                &format!("./ruleset/{}.yaml", provider_name),
+                &format!("./ruleset/{provider_name}.{format}"),
             );
             provider.insert(
                 Value::String("interval".into()),
                 Value::Number(86400i64.into()),
             );
-            rule_providers.insert(
-                Value::String(provider_name.clone()),
-                Value::Mapping(provider),
-            );
-            rules.push(Value::String(format!(
-                "RULE-SET,{},{}",
-                provider_name, rs.policy
-            )));
         }
-    }
 
-    // Inline compiled rules
-    for r in &output.compiled_rules {
-        rules.push(Value::String(r.to_clash_string()));
+        rule_providers.insert(
+            Value::String(provider_name.clone()),
+            Value::Mapping(provider),
+        );
+        rules.push(Value::String(format!(
+            "RULE-SET,{},{}",
+            provider_name, rs.policy
+        )));
     }
 
     // Final / MATCH rule
@@ -401,13 +483,71 @@ fn emit_http(map: &mut Mapping, h: &HttpProxyConfig) {
 }
 
 // ---------------------------------------------------------------------------
-// Proxy group → YAML Value (unchanged)
+// Inline payload builder
+// ---------------------------------------------------------------------------
+
+/// Build a YAML payload sequence from fetched inline content.
+/// The content is parsed into individual rule strings for the `payload:` field.
+/// The `behavior` field is set separately on the provider mapping.
+/// This function just extracts entries from the raw content.
+/// For AdGuard, it converts to domain strings first.
+fn build_inline_payload(content: &str, source: &str) -> Result<Value> {
+    // For AdGuard, use dedicated parser → convert to domain strings
+    let family = rule::source_family(source);
+    let entries: Vec<String> = if matches!(family, rule::SourceFamily::AdGuard) {
+        let rules = rule::parse_adguard_rule_set(content, "placeholder")?;
+        rules
+            .into_iter()
+            .map(|r| {
+                if r.rule_type == RuleType::Match {
+                    "MATCH".to_string()
+                } else {
+                    // For domain behavior, just the domain
+                    r.payload
+                }
+            })
+            .collect()
+    } else {
+        // For YAML payload: format, extract the payload entries directly
+        if let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(content) {
+            if let Some(payload) = yaml.get("payload").and_then(|v| v.as_sequence()) {
+                payload
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            } else {
+                // Plain text: each non-empty, non-comment line
+                content
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .map(|l| l.to_string())
+                    .collect()
+            }
+        } else {
+            // Not YAML, treat as text list
+            content
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(|l| l.to_string())
+                .collect()
+        }
+    };
+
+    let seq: Vec<Value> = entries.into_iter().map(Value::String).collect();
+    Ok(Value::Sequence(seq))
+}
+
+// ---------------------------------------------------------------------------
+// Proxy group → YAML Value
 // ---------------------------------------------------------------------------
 
 fn group_to_value(
     group: &ProxyGroupConfig,
     node_names: &[String],
     all_groups: &[ProxyGroupConfig],
+    icon_style: &IconStyle,
 ) -> Value {
     let mut map = Mapping::new();
     insert_str_val(&mut map, "name", &group.name);
@@ -415,27 +555,30 @@ fn group_to_value(
 
     let mut proxies: Vec<String> = Vec::new();
 
-    let matched_nodes: Vec<&String> = if let Some(ref filter) = group.filter {
-        if filter.is_empty() || filter == ".*" {
-            node_names.iter().collect()
+    // Policy-only groups skip node inclusion — only use extras (Proxy/DIRECT/REJECT).
+    if !group.policy_only {
+        let matched_nodes: Vec<&String> = if let Some(ref filter) = group.filter {
+            if filter.is_empty() || filter == ".*" {
+                node_names.iter().collect()
+            } else {
+                node_names
+                    .iter()
+                    .filter(|n| n.contains(filter.as_str()))
+                    .collect()
+            }
         } else {
-            node_names
-                .iter()
-                .filter(|n| n.contains(filter.as_str()))
-                .collect()
+            node_names.iter().collect()
+        };
+
+        for name in &matched_nodes {
+            proxies.push((*name).clone());
         }
-    } else {
-        node_names.iter().collect()
-    };
 
-    for name in &matched_nodes {
-        proxies.push((*name).clone());
-    }
-
-    if matches!(group.group_type, ProxyGroupType::Select) {
-        for other in all_groups {
-            if other.name != group.name {
-                proxies.push(other.name.clone());
+        if matches!(group.group_type, ProxyGroupType::Select) {
+            for other in all_groups {
+                if other.name != group.name {
+                    proxies.push(other.name.clone());
+                }
             }
         }
     }
@@ -460,6 +603,11 @@ fn group_to_value(
     }
     if let Some(tolerance) = group.tolerance {
         insert_number(&mut map, "tolerance", tolerance);
+    }
+
+    // Icon: explicit override > inferred from name > none
+    if let Some(icon_url) = icon::resolve_icon_url(&group.name, icon_style, group.icon.as_deref()) {
+        insert_str_val(&mut map, "icon", &icon_url);
     }
 
     Value::Mapping(map)

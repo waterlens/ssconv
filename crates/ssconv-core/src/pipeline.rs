@@ -23,6 +23,8 @@ pub struct PipelineOutput {
     pub request: ConversionRequest,
     pub nodes: Vec<ProxyNode>,
     pub compiled_rules: Vec<CompiledRule>,
+    /// Inline rule-set contents passed through for generator to embed as `type: inline` providers
+    pub rule_set_contents: Vec<(RuleSetSource, String)>,
 }
 
 /// Run the full conversion pipeline.
@@ -73,6 +75,7 @@ pub fn compile(input: PipelineInput) -> Result<PipelineOutput> {
         request: input.request,
         nodes: all_nodes,
         compiled_rules,
+        rule_set_contents: input.rule_set_contents,
     })
 }
 
@@ -110,6 +113,8 @@ payload:
                 url: None,
                 interval: None,
                 tolerance: None,
+                icon: None,
+                policy_only: false,
             }],
             rule_sets: vec![RuleSetSource {
                 source: "geosite:google".into(),

@@ -8,12 +8,15 @@ use axum::{
     routing::get,
 };
 use ssconv_core::request;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tower_http::trace::TraceLayer;
+
+// Embedded frontend assets (compiled into the binary)
+const FRONTEND_HTML: &str = include_str!("../ssconv-frontend/index.html");
+const FRONTEND_RULESETS: &str = include_str!("../ssconv-frontend/rulesets.json");
 
 /// Maximum number of concurrent conversions in HTTP serve mode.
 const MAX_CONCURRENT_CONVERSIONS: usize = 2;
@@ -55,11 +58,13 @@ pub async fn serve(
     Ok(())
 }
 
+/// Uses Vec<(String, String)> to preserve repeated query parameters
+/// (e.g. multiple `rule_group` values).
 async fn handle_convert(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<BTreeMap<String, String>>,
+    Query(params): Query<Vec<(String, String)>>,
 ) -> Response {
-    let req = match request::parse_from_query(&params) {
+    let req = match request::parse_from_query_pairs(&params) {
         Ok(r) => r,
         Err(e) => {
             return (StatusCode::BAD_REQUEST, format!("invalid request: {e}")).into_response();
@@ -104,9 +109,8 @@ async fn handle_health() -> &'static str {
 }
 
 /// Encode a ConversionRequest from query params into a compact `q` value.
-/// Useful for generating shareable URLs.
-async fn handle_encode(Query(params): Query<BTreeMap<String, String>>) -> Response {
-    let req = match request::parse_from_query(&params) {
+async fn handle_encode(Query(params): Query<Vec<(String, String)>>) -> Response {
+    let req = match request::parse_from_query_pairs(&params) {
         Ok(r) => r,
         Err(e) => {
             return (StatusCode::BAD_REQUEST, format!("invalid request: {e}")).into_response();
@@ -135,4 +139,43 @@ async fn handle_encode(Query(params): Query<BTreeMap<String, String>>) -> Respon
         )
             .into_response(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Frontend static server
+// ---------------------------------------------------------------------------
+
+pub async fn serve_frontend(addr: String) -> Result<(), Box<dyn std::error::Error + Send>> {
+    let app = Router::new()
+        .route("/", get(frontend_index))
+        .route("/index.html", get(frontend_index))
+        .route("/rulesets.json", get(frontend_rulesets));
+
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error + Send> { Box::new(e) })?;
+    tracing::info!("frontend listening on {addr}");
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error + Send> { Box::new(e) })?;
+    Ok(())
+}
+
+async fn frontend_index() -> Response {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        FRONTEND_HTML,
+    )
+        .into_response()
+}
+
+async fn frontend_rulesets() -> Response {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )],
+        FRONTEND_RULESETS,
+    )
+        .into_response()
 }

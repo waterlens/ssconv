@@ -91,6 +91,10 @@ pub enum Commands {
         /// Cache TTL in seconds
         #[arg(long, default_value = "86400")]
         cache_ttl: u64,
+
+        /// Also serve the web frontend on this port (default: 3001)
+        #[arg(long, num_args = 0..=1, default_missing_value = "3001")]
+        with_frontend: Option<u16>,
     },
 
     /// Show cache statistics
@@ -180,6 +184,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         url: None,
                         interval: None,
                         tolerance: None,
+                        icon: None,
+                        policy_only: false,
                     },
                     ProxyGroupConfig {
                         name: "Auto".into(),
@@ -189,6 +195,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         url: Some("http://www.gstatic.com/generate_204".into()),
                         interval: Some(300),
                         tolerance: None,
+                        icon: None,
+                        policy_only: false,
                     },
                 ]
             } else {
@@ -226,6 +234,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 None
                             },
                             tolerance: None,
+                            icon: None,
+                            policy_only: false,
                         })
                     })
                     .collect()
@@ -270,7 +280,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             listen,
             cache_dir,
             cache_ttl,
+            with_frontend,
         } => {
+            if let Some(port) = with_frontend {
+                let frontend_addr = format!("0.0.0.0:{port}");
+                tokio::spawn(crate::http::serve_frontend(frontend_addr));
+                eprintln!("frontend: http://127.0.0.1:{port}");
+            }
             crate::http::serve(&listen, cache_dir, cache_ttl).await?;
         }
 

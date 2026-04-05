@@ -2,9 +2,9 @@ use crate::error::{Result, SsconvError};
 use crate::model::*;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use flate2::Compression;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -102,8 +102,8 @@ fn default_proxy_groups() -> Vec<ProxyGroupConfig> {
 /// Encode a ConversionRequest into a compact URL query parameter value.
 /// Returns the base64url-encoded, deflate-compressed JSON.
 pub fn encode_request(req: &ConversionRequest) -> Result<String> {
-    let json = serde_json::to_string(req)
-        .map_err(|e| SsconvError::Encoding(format!("json: {e}")))?;
+    let json =
+        serde_json::to_string(req).map_err(|e| SsconvError::Encoding(format!("json: {e}")))?;
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
     encoder
         .write_all(json.as_bytes())
@@ -144,13 +144,21 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
     if let Some(target) = params.get("target") {
         req.target = match target.as_str() {
             "clash" | "mihomo" => OutputTarget::Clash,
-            _ => return Err(SsconvError::InvalidRequest(format!("unknown target: {target}"))),
+            _ => {
+                return Err(SsconvError::InvalidRequest(format!(
+                    "unknown target: {target}"
+                )));
+            }
         };
     }
 
     // Subscriptions: pipe-separated
     if let Some(sub) = params.get("sub") {
-        req.subscriptions = sub.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        req.subscriptions = sub
+            .split('|')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
     }
 
     // Rules: comma-separated, format "source>policy" or "source" (uses default policy)
@@ -173,7 +181,10 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
                     RuleBehavior::Classical
                 };
                 // Check inline flag
-                let inline = params.get("inline").map(|v| v == "true" || v == "1").unwrap_or(false);
+                let inline = params
+                    .get("inline")
+                    .map(|v| v == "true" || v == "1")
+                    .unwrap_or(false);
                 RuleSetSource {
                     source,
                     policy,
@@ -228,10 +239,10 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
     }
 
     // Clash options
-    if let Some(port) = params.get("port") {
-        if let Ok(p) = port.parse() {
-            req.clash_options.mixed_port = p;
-        }
+    if let Some(port) = params.get("port")
+        && let Ok(p) = port.parse()
+    {
+        req.clash_options.mixed_port = p;
     }
 
     Ok(req)
@@ -268,7 +279,10 @@ mod tests {
         let mut params = BTreeMap::new();
         params.insert("target".into(), "clash".into());
         params.insert("sub".into(), "https://a.com|https://b.com".into());
-        params.insert("rules".into(), "geosite:google>Proxy,geoip:cn>DIRECT".into());
+        params.insert(
+            "rules".into(),
+            "geosite:google>Proxy,geoip:cn>DIRECT".into(),
+        );
         params.insert("final".into(), "Proxy".into());
 
         let req = parse_from_query(&params).unwrap();

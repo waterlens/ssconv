@@ -241,12 +241,21 @@ Any URL can also be used directly as a rule source.
 
 ### Caching & Fallback
 
-- All remote content (subscriptions and rule sets) is cached to disk with a
-  configurable TTL (default: 24 hours).
-- Cache location: `~/.cache/ssconv/` (configurable via `--cache-dir`).
-- On fetch failure with valid cache (even expired): falls back to cached content
-  with a warning.
-- On fetch failure with no cache: returns an error.
+- **Rule-set content** is cached to disk with a configurable TTL (default: 24
+  hours). Cache location: `~/.cache/ssconv/` (configurable via `--cache-dir`).
+- **Subscription content is never cached.** Subscriptions are always fetched
+  fresh on every conversion request.
+- **Maximum cache size**: 128 MiB (default). When the limit would be exceeded,
+  the oldest entries are evicted first.
+- **Maximum single rule file size**: 2 MiB. Fetched rule files exceeding this
+  limit are rejected with a clear error before being cached or processed.
+- On rule fetch failure with valid cache (even expired): falls back to cached
+  content with a warning.
+- On rule fetch failure with no cache: returns an error.
+- Both YAML `payload:` rule files and plain-text `.list` rule files are
+  supported. The format is auto-detected: if the content parses as YAML with
+  a `payload:` key it uses the YAML path; otherwise it is parsed as a `.list`
+  file (one entry per line, `#` comments ignored).
 
 ### Rule Ordering & Deduplication
 
@@ -282,6 +291,18 @@ In a WASM context, the host environment (browser/Node.js) handles fetching
 subscriptions and rule content, then passes the raw text to the core pipeline
 through these exports.
 
+## Operational Limits
+
+| Limit | Default | Scope |
+|-------|---------|-------|
+| Max cache size | 128 MiB | Total on-disk rule cache |
+| Max single rule file | 2 MiB | Per fetched rule file |
+| HTTP conversion concurrency | 2 | Concurrent conversions in `serve` mode |
+
+- In HTTP serve mode, at most **2 conversions** run concurrently. Additional
+  requests wait until a slot is available.
+- Subscription content is **never cached** — always fetched fresh.
+
 ## Docker
 
 ```bash
@@ -300,15 +321,45 @@ docker run -p 3000:3000 -v ssconv-cache:/root/.cache/ssconv ssconv
 
 ## Supported Proxy Protocols
 
-| Protocol | Link Format | Clash Type |
-|----------|------------|------------|
-| Shadowsocks | `ss://...` (SIP002 + legacy) | `ss` |
-| VMess | `vmess://BASE64(JSON)` | `vmess` |
-| Trojan | `trojan://pass@host:port?params` | `trojan` |
+| Protocol | Link Format | Clash Type | Notes |
+|----------|------------|------------|-------|
+| Shadowsocks | `ss://...` (SIP002 + legacy) | `ss` | Traditional AEAD + SIP-2022 (2022-blake3-*) |
+| VMess | `vmess://BASE64(JSON)` | `vmess` | |
+| Trojan | `trojan://pass@host:port?params` | `trojan` | |
+| VLESS | `vless://uuid@host:port?params` | `vless` | TCP, WS, gRPC, H2 transports; TLS + Reality |
+| ShadowsocksR | `ssr://BASE64(...)` | `ssr` | |
+| Hysteria2 | `hysteria2://` or `hy2://` | `hysteria2` | obfs, ALPN, SNI |
+| TUIC | `tuic://uuid:pass@host:port?params` | `tuic` | v5, congestion control, UDP relay mode |
+| SOCKS5 | `socks5://` or `socks://` | `socks5` | Optional auth |
+| HTTP | `http://user:pass@host:port` | `http` | TLS via `https://` scheme |
 
-Additional protocols (VLESS, Hysteria2, TUIC, WireGuard) can be added by
-extending `ProxyProtocol` in the core model and the corresponding parser /
-generator functions.
+All protocols are also parsed from Clash YAML `proxies` sections when used as
+subscription input.
+
+### VLESS Coverage
+
+VLESS is treated as a major protocol with broad parameter support:
+
+- **Transports**: TCP, WebSocket (`ws-opts`), gRPC (`grpc-opts`), HTTP/2 (`h2-opts`), QUIC, TCP HTTP obfuscation (`http-opts` via `headerType=http`)
+- **Security**: TLS (with SNI, ALPN, client-fingerprint/uTLS), Reality (`reality-opts` with public-key, short-id, spider-x), ECH (`ech-opts`)
+- **Flow**: XTLS flow control (`xtls-rprx-vision`, etc.)
+- **Extra**: `packet-encoding` (xudp/packetaddr), `skip-cert-verify`
+
+Intentionally unsupported VLESS parameters:
+- Custom mux settings — not commonly seen in share links
+
+### Shadowsocks SIP-2022
+
+Both traditional AEAD methods (e.g. `aes-256-gcm`, `chacha20-ietf-poly1305`)
+and SIP-2022 / 2022-blake3-* methods are supported:
+
+- `2022-blake3-aes-128-gcm`
+- `2022-blake3-aes-256-gcm`
+- `2022-blake3-chacha20-poly1305`
+
+SIP-2022 passwords are base64-encoded keys. Multi-user format
+(`server-key:user-key`) is preserved as-is in the password field, which is
+what Mihomo expects.
 
 ## Limitations
 
@@ -317,11 +368,12 @@ generator functions.
   generators.
 - **Rule formats**: Only YAML `payload:` rule sets are supported. Binary formats
   (`.dat`, `.db`, `.mmdb`) are not parsed.
-- **Subscription formats**: ShadowsocksR (SSR) links are not yet supported.
 - **No regex filtering**: Proxy group node filtering uses substring match, not
   full regex (to avoid pulling a regex engine into the core crate).
 - **URL length**: The compressed `q` parameter may exceed browser URL limits for
   very complex configurations.
+- **WireGuard**: Not yet supported (requires kernel/userspace tun integration
+  fields that vary across clients).
 
 ## License
 

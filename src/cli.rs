@@ -8,7 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "ssconv", version, about = "Subscription converter for Clash/Mihomo")]
+#[command(
+    name = "ssconv",
+    version,
+    about = "Subscription converter for Clash/Mihomo"
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
@@ -121,7 +125,11 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             cache_ttl,
         } => {
             let cache_dir = cache_dir.unwrap_or_else(FileCache::default_dir);
-            let cache = Arc::new(FileCache::new(cache_dir, Duration::from_secs(cache_ttl))?);
+            let cache = Arc::new(FileCache::new(
+                cache_dir,
+                Duration::from_secs(cache_ttl),
+                crate::cache::DEFAULT_MAX_CACHE_BYTES,
+            )?);
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()?;

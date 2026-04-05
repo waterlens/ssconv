@@ -21,7 +21,23 @@ pub enum ProxyProtocol {
     Vmess(VmessConfig),
     #[serde(rename = "trojan")]
     Trojan(TrojanConfig),
+    #[serde(rename = "vless")]
+    Vless(Box<VlessConfig>),
+    #[serde(rename = "ssr")]
+    Ssr(SsrConfig),
+    #[serde(rename = "hysteria2")]
+    Hysteria2(Hysteria2Config),
+    #[serde(rename = "tuic")]
+    Tuic(TuicConfig),
+    #[serde(rename = "socks5")]
+    Socks5(Socks5Config),
+    #[serde(rename = "http")]
+    Http(HttpProxyConfig),
 }
+
+// ---------------------------------------------------------------------------
+// Shadowsocks (traditional AEAD + SIP-2022)
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShadowsocksConfig {
@@ -36,6 +52,17 @@ pub struct ShadowsocksConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub udp: Option<bool>,
 }
+
+/// Returns true if the cipher is a SIP-2022 / 2022-blake3-* method.
+/// Mihomo handles these natively but they require base64 keys rather than
+/// plain-text passwords, and may use multi-key (server:user) format.
+pub fn is_sip2022_cipher(cipher: &str) -> bool {
+    cipher.starts_with("2022-blake3-")
+}
+
+// ---------------------------------------------------------------------------
+// VMess
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VmessConfig {
@@ -64,6 +91,10 @@ pub struct VmessConfig {
     pub udp: Option<bool>,
 }
 
+// ---------------------------------------------------------------------------
+// Trojan
+// ---------------------------------------------------------------------------
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TrojanConfig {
     pub server: String,
@@ -82,6 +113,247 @@ pub struct TrojanConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub udp: Option<bool>,
 }
+
+// ---------------------------------------------------------------------------
+// VLESS
+//
+// Mihomo VLESS fields reference:
+//   type, server, port, uuid, flow, tls, servername,
+//   client-fingerprint, alpn, skip-cert-verify, network,
+//   reality-opts { public-key, short-id, spider-x },
+//   ws-opts, grpc-opts, h2-opts, http-opts,
+//   packet-encoding, udp
+//
+// Unsupported / intentionally skipped in this version:
+//   - custom mux settings
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VlessConfig {
+    pub server: String,
+    pub port: u16,
+    pub uuid: String,
+
+    /// XTLS flow control: e.g. "xtls-rprx-vision"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+
+    /// Transport: tcp, ws, grpc, h2
+    #[serde(default = "default_network")]
+    pub network: String,
+
+    /// TLS enabled
+    #[serde(default)]
+    pub tls: bool,
+
+    /// TLS SNI / servername
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub servername: Option<String>,
+
+    /// TLS ALPN negotiation (e.g. ["h2", "http/1.1"])
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpn: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_cert_verify: Option<bool>,
+
+    /// Client TLS fingerprint for uTLS (e.g. "chrome", "firefox", "safari")
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_fingerprint: Option<String>,
+
+    // -- Reality fields --
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reality_opts: Option<RealityOpts>,
+
+    // -- Encrypted Client Hello --
+    /// If true, emit `ech-opts: { enable: true }` in Mihomo output.
+    /// If ech_config is also set, include it as `ech-opts.config`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ech: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ech_config: Option<String>,
+
+    // -- Transport opts --
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ws_opts: Option<WsOpts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grpc_opts: Option<GrpcOpts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h2_opts: Option<H2Opts>,
+    /// TCP HTTP obfuscation opts (when headerType=http in share link)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_opts: Option<HttpOpts>,
+
+    /// Packet encoding: xudp or packetaddr
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packet_encoding: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RealityOpts {
+    pub public_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short_id: Option<String>,
+    /// Spider-X path for Reality camouflage
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spider_x: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct H2Opts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// TCP HTTP obfuscation options (headerType=http in VLESS share links).
+/// Mihomo emits this under `http-opts` when `network: http`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HttpOpts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, Vec<String>>>,
+}
+
+// ---------------------------------------------------------------------------
+// ShadowsocksR (SSR)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SsrConfig {
+    pub server: String,
+    pub port: u16,
+    pub cipher: String,
+    pub password: String,
+    pub protocol: String,
+    pub obfs: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_param: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfs_param: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// Hysteria2
+//
+// Mihomo hysteria2 fields:
+//   type, server, port, password, obfs, obfs-password,
+//   sni, alpn, skip-cert-verify, fingerprint, up, down, udp
+//
+// Unsupported in this version:
+//   - bandwidth up/down limits (rarely in share links)
+//   - custom CA certificates
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Hysteria2Config {
+    pub server: String,
+    pub port: u16,
+    pub password: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfs: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obfs_password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sni: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpn: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_cert_verify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// TUIC (v5)
+//
+// Mihomo tuic fields:
+//   type, server, port, uuid, password,
+//   congestion-controller, alpn, sni,
+//   disable-sni, reduce-rtt, udp-relay-mode,
+//   skip-cert-verify, udp
+//
+// Unsupported in this version:
+//   - custom CA certificates
+//   - heartbeat-interval (internal tuning)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TuicConfig {
+    pub server: String,
+    pub port: u16,
+    pub uuid: String,
+    pub password: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub congestion_controller: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpn: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sni: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_sni: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduce_rtt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp_relay_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_cert_verify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// SOCKS5 / HTTP proxy
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Socks5Config {
+    pub server: String,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub tls: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sni: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_cert_verify: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HttpProxyConfig {
+    pub server: String,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub tls: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sni: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_cert_verify: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// Shared transport option structs
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WsOpts {
@@ -152,7 +424,7 @@ impl RuleType {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse_type(s: &str) -> Option<Self> {
         match s.to_uppercase().as_str() {
             "DOMAIN" => Some(Self::Domain),
             "DOMAIN-SUFFIX" => Some(Self::DomainSuffix),
@@ -177,7 +449,12 @@ impl CompiledRule {
         if self.rule_type == RuleType::Match {
             format!("MATCH,{}", self.policy)
         } else {
-            format!("{},{},{}", self.rule_type.as_str(), self.payload, self.policy)
+            format!(
+                "{},{},{}",
+                self.rule_type.as_str(),
+                self.payload,
+                self.policy
+            )
         }
     }
 }

@@ -1,4 +1,4 @@
-use crate::cache::FileCache;
+use crate::cache::{DEFAULT_MAX_CACHE_BYTES, FileCache};
 use crate::service::ConversionService;
 use axum::{
     Router,
@@ -12,10 +12,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tower_http::trace::TraceLayer;
+
+/// Maximum number of concurrent conversions in HTTP serve mode.
+const MAX_CONCURRENT_CONVERSIONS: usize = 2;
 
 struct AppState {
     service: ConversionService,
+    convert_semaphore: Semaphore,
 }
 
 pub async fn serve(
@@ -24,12 +29,17 @@ pub async fn serve(
     cache_ttl: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cache_dir = cache_dir.unwrap_or_else(FileCache::default_dir);
-    let cache = Arc::new(FileCache::new(cache_dir, Duration::from_secs(cache_ttl))?);
+    let cache = Arc::new(FileCache::new(
+        cache_dir,
+        Duration::from_secs(cache_ttl),
+        DEFAULT_MAX_CACHE_BYTES,
+    )?);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()?;
     let state = Arc::new(AppState {
         service: ConversionService::new(client, cache),
+        convert_semaphore: Semaphore::new(MAX_CONCURRENT_CONVERSIONS),
     });
 
     let app = Router::new()
@@ -64,15 +74,28 @@ async fn handle_convert(
             .into_response();
     }
 
+    // Acquire conversion permit — at most MAX_CONCURRENT_CONVERSIONS at once.
+    let _permit = match state.convert_semaphore.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "conversion concurrency limit closed",
+            )
+                .into_response();
+        }
+    };
+
     match state.service.convert(req).await {
         Ok(output) => {
-            let headers = [(
-                axum::http::header::CONTENT_TYPE,
-                "text/yaml; charset=utf-8",
-            )];
+            let headers = [(axum::http::header::CONTENT_TYPE, "text/yaml; charset=utf-8")];
             (headers, output).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("conversion failed: {e}")).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("conversion failed: {e}"),
+        )
+            .into_response(),
     }
 }
 
@@ -82,9 +105,7 @@ async fn handle_health() -> &'static str {
 
 /// Encode a ConversionRequest from query params into a compact `q` value.
 /// Useful for generating shareable URLs.
-async fn handle_encode(
-    Query(params): Query<BTreeMap<String, String>>,
-) -> Response {
+async fn handle_encode(Query(params): Query<BTreeMap<String, String>>) -> Response {
     let req = match request::parse_from_query(&params) {
         Ok(r) => r,
         Err(e) => {
@@ -102,8 +123,16 @@ async fn handle_encode(
                 axum::http::header::CONTENT_TYPE,
                 "application/json; charset=utf-8",
             )];
-            (headers, serde_json::to_string_pretty(&json).unwrap_or_default()).into_response()
+            (
+                headers,
+                serde_json::to_string_pretty(&json).unwrap_or_default(),
+            )
+                .into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("encoding failed: {e}")).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("encoding failed: {e}"),
+        )
+            .into_response(),
     }
 }

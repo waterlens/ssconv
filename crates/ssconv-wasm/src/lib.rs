@@ -45,8 +45,7 @@ pub fn convert(
 pub fn encode_request(request_json: &str) -> std::result::Result<String, JsValue> {
     let request: ssconv_core::request::ConversionRequest =
         serde_json::from_str(request_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    ssconv_core::request::encode_request(&request)
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    ssconv_core::request::encode_request(&request).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Decode a compact `q` parameter value back into a ConversionRequest JSON.

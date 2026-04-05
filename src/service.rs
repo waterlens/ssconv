@@ -5,6 +5,9 @@ use ssconv_core::request::ConversionRequest;
 use ssconv_core::rule;
 use std::sync::Arc;
 
+/// Maximum size for a single fetched rule file: 2 MiB.
+const MAX_RULE_FILE_BYTES: usize = 2 * 1024 * 1024;
+
 /// Service layer: orchestrates fetching, caching, and core pipeline invocation.
 pub struct ConversionService {
     http_client: reqwest::Client,
@@ -35,10 +38,10 @@ impl ConversionService {
 
     /// Execute a full conversion: fetch → parse → compile → generate.
     pub async fn convert(&self, request: ConversionRequest) -> Result<String, ServiceError> {
-        // 1. Fetch all subscriptions
+        // 1. Fetch all subscriptions — never cached.
         let sub_contents = self.fetch_subscriptions(&request.subscriptions).await?;
 
-        // 2. Fetch inline rule-sets
+        // 2. Fetch inline rule-sets — cached.
         let rule_set_contents = self.fetch_inline_rule_sets(&request.rule_sets).await?;
 
         // 3. Run pipeline
@@ -51,15 +54,17 @@ impl ConversionService {
         ssconv_core::pipeline::convert(input).map_err(ServiceError::from)
     }
 
+    /// Fetch subscriptions. These are always fetched fresh — never cached.
     async fn fetch_subscriptions(&self, urls: &[String]) -> Result<Vec<String>, ServiceError> {
         let mut contents = Vec::with_capacity(urls.len());
         for url in urls {
-            let content = self.fetch_with_cache(url).await?;
+            let content = self.fetch_remote(url).await?;
             contents.push(content);
         }
         Ok(contents)
     }
 
+    /// Fetch inline rule-sets with cache + stale fallback + size enforcement.
     async fn fetch_inline_rule_sets(
         &self,
         rule_sets: &[RuleSetSource],
@@ -70,7 +75,7 @@ impl ConversionService {
                 continue; // rule-providers are handled by the generator
             }
             let (url, _behavior) = rule::resolve_rule_source(rs);
-            match self.fetch_with_cache(&url).await {
+            match self.fetch_rule_with_cache(&url).await {
                 Ok(content) => results.push((rs.clone(), content)),
                 Err(e) => {
                     // Try stale cache as fallback
@@ -92,10 +97,8 @@ impl ConversionService {
         Ok(results)
     }
 
-    /// Fetch URL content with cache support.
-    /// On fresh cache hit, return cached. On miss or expired, fetch remote.
-    /// On fetch failure with stale cache, return stale (with warning).
-    async fn fetch_with_cache(&self, url: &str) -> Result<String, ServiceError> {
+    /// Fetch a rule file with cache. Enforces the 2 MiB size limit.
+    async fn fetch_rule_with_cache(&self, url: &str) -> Result<String, ServiceError> {
         // Check fresh cache
         if let Some(entry) = self.cache.get(url) {
             tracing::debug!("cache hit: {url}");
@@ -105,6 +108,14 @@ impl ConversionService {
         // Fetch remote
         match self.fetch_remote(url).await {
             Ok(content) => {
+                // Enforce size limit before accepting
+                if content.len() > MAX_RULE_FILE_BYTES {
+                    return Err(ServiceError(format!(
+                        "rule file exceeds maximum size ({} bytes > {} bytes): {url}",
+                        content.len(),
+                        MAX_RULE_FILE_BYTES,
+                    )));
+                }
                 // Update cache
                 if let Err(e) = self.cache.set(url, &content) {
                     tracing::warn!("failed to cache {url}: {e}");
@@ -134,10 +145,7 @@ impl ConversionService {
             .map_err(|e| ServiceError(format!("http request failed for {url}: {e}")))?;
 
         if !resp.status().is_success() {
-            return Err(ServiceError(format!(
-                "http {} for {url}",
-                resp.status()
-            )));
+            return Err(ServiceError(format!("http {} for {url}", resp.status())));
         }
 
         resp.text()

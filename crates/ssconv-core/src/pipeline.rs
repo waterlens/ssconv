@@ -102,17 +102,15 @@ payload:
         let request = ConversionRequest {
             target: OutputTarget::Clash,
             subscriptions: vec!["https://example.com/sub".into()],
-            proxy_groups: vec![
-                ProxyGroupConfig {
-                    name: "Proxy".into(),
-                    group_type: ProxyGroupType::Select,
-                    filter: None,
-                    extra_proxies: vec!["DIRECT".into()],
-                    url: None,
-                    interval: None,
-                    tolerance: None,
-                },
-            ],
+            proxy_groups: vec![ProxyGroupConfig {
+                name: "Proxy".into(),
+                group_type: ProxyGroupType::Select,
+                filter: None,
+                extra_proxies: vec!["DIRECT".into()],
+                url: None,
+                interval: None,
+                tolerance: None,
+            }],
             rule_sets: vec![RuleSetSource {
                 source: "geosite:google".into(),
                 policy: "Proxy".into(),

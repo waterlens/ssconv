@@ -24,10 +24,7 @@ pub enum SsconvError {
     Encoding(String),
 
     #[error("rule fetch failed: {source_name} — {reason}")]
-    RuleFetchFailed {
-        source_name: String,
-        reason: String,
-    },
+    RuleFetchFailed { source_name: String, reason: String },
 
     #[error("rule cache miss with no fallback: {0}")]
     RuleCacheMiss(String),

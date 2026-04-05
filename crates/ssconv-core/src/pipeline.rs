@@ -1,0 +1,146 @@
+use crate::error::Result;
+use crate::generator;
+use crate::model::*;
+use crate::parser;
+use crate::request::{ConversionRequest, OutputTarget};
+use crate::rule;
+
+/// Input to the conversion pipeline.
+///
+/// The caller (CLI, HTTP, WASM adapter) is responsible for fetching content.
+/// The pipeline only does pure computation: parse → compile → generate.
+pub struct PipelineInput {
+    pub request: ConversionRequest,
+    /// Raw subscription content bodies (already fetched)
+    pub subscription_contents: Vec<String>,
+    /// Raw rule-set content bodies (already fetched), keyed by source identifier.
+    /// Only needed for inline rule-sets.
+    pub rule_set_contents: Vec<(RuleSetSource, String)>,
+}
+
+/// Output of the pipeline, before final serialization.
+pub struct PipelineOutput {
+    pub request: ConversionRequest,
+    pub nodes: Vec<ProxyNode>,
+    pub compiled_rules: Vec<CompiledRule>,
+}
+
+/// Run the full conversion pipeline.
+///
+/// 1. Parse all subscription contents into proxy nodes
+/// 2. Compile inline rule-sets into rules
+/// 3. Deduplicate rules
+/// 4. Generate output for the requested target
+pub fn convert(input: PipelineInput) -> Result<String> {
+    let output = compile(input)?;
+    generate(&output)
+}
+
+/// Compile step: parse subscriptions and rules into intermediate form.
+pub fn compile(input: PipelineInput) -> Result<PipelineOutput> {
+    // 1. Parse subscriptions
+    let mut all_nodes: Vec<ProxyNode> = Vec::new();
+    for content in &input.subscription_contents {
+        match parser::parse_subscription(content) {
+            Ok(nodes) => all_nodes.extend(nodes),
+            Err(e) => {
+                // Log warning but continue with other subscriptions
+                eprintln!("warning: failed to parse subscription: {e}");
+            }
+        }
+    }
+
+    // Deduplicate nodes by name (keep first occurrence)
+    let mut seen_names = std::collections::HashSet::new();
+    all_nodes.retain(|n| seen_names.insert(n.name.clone()));
+
+    // 2. Compile inline rule-sets
+    let mut compiled_rules: Vec<CompiledRule> = Vec::new();
+    for (rs, content) in &input.rule_set_contents {
+        let (_, behavior) = rule::resolve_rule_source(rs);
+        match rule::parse_rule_set(content, &behavior, &rs.policy) {
+            Ok(rules) => compiled_rules.extend(rules),
+            Err(e) => {
+                eprintln!("warning: failed to parse rule-set {}: {e}", rs.source);
+            }
+        }
+    }
+
+    // 3. Deduplicate rules
+    compiled_rules = rule::deduplicate_rules(compiled_rules);
+
+    Ok(PipelineOutput {
+        request: input.request,
+        nodes: all_nodes,
+        compiled_rules,
+    })
+}
+
+/// Generate output from compiled pipeline state.
+pub fn generate(output: &PipelineOutput) -> Result<String> {
+    match output.request.target {
+        OutputTarget::Clash => generator::generate_clash(output),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::ConversionRequest;
+
+    #[test]
+    fn test_full_pipeline() {
+        let sub_content = "\
+ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@server1.example.com:8388#Server1
+ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@server2.example.com:8388#Server2
+";
+        let rule_content = "\
+payload:
+  - google.com
+  - youtube.com
+";
+        let request = ConversionRequest {
+            target: OutputTarget::Clash,
+            subscriptions: vec!["https://example.com/sub".into()],
+            proxy_groups: vec![
+                ProxyGroupConfig {
+                    name: "Proxy".into(),
+                    group_type: ProxyGroupType::Select,
+                    filter: None,
+                    extra_proxies: vec!["DIRECT".into()],
+                    url: None,
+                    interval: None,
+                    tolerance: None,
+                },
+            ],
+            rule_sets: vec![RuleSetSource {
+                source: "geosite:google".into(),
+                policy: "Proxy".into(),
+                behavior: RuleBehavior::Domain,
+                inline: true,
+            }],
+            final_policy: "Proxy".into(),
+            clash_options: ClashOptions::default(),
+        };
+
+        let input = PipelineInput {
+            request,
+            subscription_contents: vec![sub_content.to_string()],
+            rule_set_contents: vec![(
+                RuleSetSource {
+                    source: "geosite:google".into(),
+                    policy: "Proxy".into(),
+                    behavior: RuleBehavior::Domain,
+                    inline: true,
+                },
+                rule_content.to_string(),
+            )],
+        };
+
+        let result = convert(input).unwrap();
+        assert!(result.contains("Server1"));
+        assert!(result.contains("Server2"));
+        assert!(result.contains("google.com"));
+        assert!(result.contains("MATCH,Proxy"));
+    }
+}

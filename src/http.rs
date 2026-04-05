@@ -1,0 +1,109 @@
+use crate::cache::FileCache;
+use crate::service::ConversionService;
+use axum::{
+    Router,
+    extract::{Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use ssconv_core::request;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tower_http::trace::TraceLayer;
+
+struct AppState {
+    service: ConversionService,
+}
+
+pub async fn serve(
+    listen: &str,
+    cache_dir: Option<PathBuf>,
+    cache_ttl: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cache_dir = cache_dir.unwrap_or_else(FileCache::default_dir);
+    let cache = Arc::new(FileCache::new(cache_dir, Duration::from_secs(cache_ttl))?);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let state = Arc::new(AppState {
+        service: ConversionService::new(client, cache),
+    });
+
+    let app = Router::new()
+        .route("/convert", get(handle_convert))
+        .route("/health", get(handle_health))
+        .route("/encode", get(handle_encode))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    tracing::info!("listening on {listen}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn handle_convert(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Response {
+    let req = match request::parse_from_query(&params) {
+        Ok(r) => r,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, format!("invalid request: {e}")).into_response();
+        }
+    };
+
+    if req.subscriptions.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "missing 'sub' parameter: provide at least one subscription URL",
+        )
+            .into_response();
+    }
+
+    match state.service.convert(req).await {
+        Ok(output) => {
+            let headers = [(
+                axum::http::header::CONTENT_TYPE,
+                "text/yaml; charset=utf-8",
+            )];
+            (headers, output).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("conversion failed: {e}")).into_response(),
+    }
+}
+
+async fn handle_health() -> &'static str {
+    "ok"
+}
+
+/// Encode a ConversionRequest from query params into a compact `q` value.
+/// Useful for generating shareable URLs.
+async fn handle_encode(
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Response {
+    let req = match request::parse_from_query(&params) {
+        Ok(r) => r,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, format!("invalid request: {e}")).into_response();
+        }
+    };
+
+    match request::encode_request(&req) {
+        Ok(encoded) => {
+            let json = serde_json::json!({
+                "encoded": encoded,
+                "request": req,
+            });
+            let headers = [(
+                axum::http::header::CONTENT_TYPE,
+                "application/json; charset=utf-8",
+            )];
+            (headers, serde_json::to_string_pretty(&json).unwrap_or_default()).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("encoding failed: {e}")).into_response(),
+    }
+}

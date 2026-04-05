@@ -1,0 +1,46 @@
+{
+  "target": "clash",
+  "subscriptions": [
+    "https://example.com/your-subscription-url"
+  ],
+  "proxy_groups": [
+    {
+      "name": "Proxy",
+      "type": "select",
+      "extra_proxies": ["DIRECT"]
+    },
+    {
+      "name": "Auto",
+      "type": "url-test",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
+    }
+  ],
+  "rule_sets": [
+    {
+      "source": "geosite:google",
+      "policy": "Proxy",
+      "behavior": "domain",
+      "inline": false
+    },
+    {
+      "source": "geosite:cn",
+      "policy": "DIRECT",
+      "behavior": "domain",
+      "inline": false
+    },
+    {
+      "source": "geoip:cn",
+      "policy": "DIRECT",
+      "behavior": "ipcidr",
+      "inline": false
+    }
+  ],
+  "final_policy": "Proxy",
+  "clash_options": {
+    "mixed_port": 7890,
+    "allow_lan": false,
+    "log_level": "info",
+    "external_controller": "127.0.0.1:9090"
+  }
+}

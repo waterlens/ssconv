@@ -76,7 +76,26 @@ input:focus,select:focus{border-color:var(--accent)}
 .sel-actions{display:flex;gap:4px}
 
 .st{width:100%;border-collapse:collapse}
+.st tr{transition:background .15s,border-color .15s}
 .st td{padding:3px 6px;font-size:.78rem;border-bottom:1px solid var(--border);vertical-align:middle}
+.st .drag-cell{width:28px;padding-right:0}
+.st .drag-handle{position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:20px;color:var(--text2);cursor:grab;user-select:none}
+.st .drag-handle::before,.st .drag-handle::after{
+  content:'';
+  width:3px;
+  height:3px;
+  border-radius:50%;
+  background:currentColor;
+  box-shadow:0 -5px 0 currentColor,0 5px 0 currentColor;
+  opacity:.7;
+}
+.st .drag-handle::before{margin-right:3px}
+.st .drag-handle:hover{color:var(--accent)}
+.st .drag-handle:hover::before,.st .drag-handle:hover::after{opacity:1}
+.st tr.dragging td{opacity:.55;background:var(--surface2)}
+.st tr.dragging .drag-handle{cursor:grabbing;color:var(--accent)}
+.st tr.drop-before td{box-shadow:inset 0 2px 0 var(--accent)}
+.st tr.drop-after td{box-shadow:inset 0 -2px 0 var(--accent)}
 .st .sn{font-weight:500} .st .ss2{font-family:monospace;font-size:.7rem;color:var(--text2)}
 .st select{padding:2px 6px;font-size:.72rem;border-radius:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text)}
 .st .srm{cursor:pointer;color:var(--danger);font-size:.8rem;padding:2px 6px;border:none;background:none;line-height:1}
@@ -146,6 +165,7 @@ input:focus,select:focus{border-color:var(--accent)}
 
 <script>
 let allRules=[], selected=new Map(), activeCat='All';
+let dragName=null, dropBeforeName=null, dropMarkerName=null, dropMarkerPos=null;
 const STATE_KEY='ssconv-state-v1';
 
 const DEFAULT_BACKEND='http://127.0.0.1:7694';
@@ -331,8 +351,84 @@ function selRemoveChecked(){
   render();gen();
 }
 
+function captureCheckedRows(){
+  if(!$('#selBody').children().length)return null;
+  const checked=new Set();
+  $('#selBody tr').each(function(){
+    if($(this).find('input[type=checkbox]').prop('checked'))checked.add($(this).data('name'));
+  });
+  return checked;
+}
+
+function dragPlacement($row, clientY){
+  const rect=$row[0].getBoundingClientRect();
+  return clientY>=rect.top+rect.height/2?'after':'before';
+}
+
+function resolveDropSlot($row, clientY){
+  const pos=dragPlacement($row,clientY);
+  if(pos==='before'){
+    return {
+      beforeName:$row.data('name'),
+      markerName:$row.data('name'),
+      markerPos:'before'
+    };
+  }
+  const $next=$row.next('tr');
+  if($next.length){
+    return {
+      beforeName:$next.data('name'),
+      markerName:$next.data('name'),
+      markerPos:'before'
+    };
+  }
+  return {
+    beforeName:null,
+    markerName:$row.data('name'),
+    markerPos:'after'
+  };
+}
+
+function clearDropMarker(){
+  $('#selBody tr').removeClass('drop-before drop-after');
+}
+
+function clearDragState(){
+  dragName=null;
+  dropBeforeName=null;
+  dropMarkerName=null;
+  dropMarkerPos=null;
+  $('#selBody tr').removeClass('dragging');
+  clearDropMarker();
+}
+
+function markDropTarget(name, pos){
+  clearDropMarker();
+  if(!name||!pos)return;
+  const $row=$('#selBody tr').filter(function(){return $(this).data('name')===name});
+  if(!$row.length)return;
+  $row.addClass(pos==='after'?'drop-after':'drop-before');
+}
+
+function moveSelected(dragged, beforeName){
+  if(!selected.has(dragged))return false;
+  const entries=Array.from(selected.entries());
+  const from=entries.findIndex(([name])=>name===dragged);
+  if(from<0)return false;
+  const [entry]=entries.splice(from,1);
+  let insertAt=entries.length;
+  if(beforeName!==null){
+    insertAt=entries.findIndex(([name])=>name===beforeName);
+    if(insertAt<0)return false;
+  }
+  entries.splice(insertAt,0,entry);
+  selected=new Map(entries);
+  return true;
+}
+
 // Selected table
-function renderSel(){
+function renderSel(checkedRows){
+  if(checkedRows===undefined)checkedRows=captureCheckedRows();
   const $p=$('#selPanel'),$b=$('#selBody').empty();
   if(!selected.size){$p.hide();return}
   $p.show();
@@ -340,7 +436,46 @@ function renderSel(){
   selected.forEach((v,name)=>{
     const src=v.preset||fam+':'+name;
     const $tr=$('<tr>',{'data-name':name});
-    $tr.append($('<td>').append($('<input>',{type:'checkbox',checked:true,title:'Check to include in bulk actions'})));
+    $tr.on('dragover',function(e){
+      if(!dragName||dragName===name)return;
+      e.preventDefault();
+      const slot=resolveDropSlot($tr,e.originalEvent.clientY);
+      dropBeforeName=slot.beforeName;
+      dropMarkerName=slot.markerName;
+      dropMarkerPos=slot.markerPos;
+      markDropTarget(dropMarkerName,dropMarkerPos);
+      if(e.originalEvent.dataTransfer)e.originalEvent.dataTransfer.dropEffect='move';
+    }).on('drop',function(e){
+      if(!dragName||dragName===name)return;
+      e.preventDefault();
+      const slot=resolveDropSlot($tr,e.originalEvent.clientY);
+      const preservedChecks=captureCheckedRows();
+      const moved=moveSelected(dragName,slot.beforeName);
+      clearDragState();
+      if(moved){
+        renderSel(preservedChecks);
+        gen();
+      }
+    });
+    const $handle=$('<span>',{class:'drag-handle',draggable:true,title:'Drag to reorder','aria-label':'Drag to reorder'})
+      .on('dragstart',function(e){
+        dragName=name;
+        dropBeforeName=null;
+        dropMarkerName=null;
+        dropMarkerPos=null;
+        if(e.originalEvent.dataTransfer){
+          e.originalEvent.dataTransfer.effectAllowed='move';
+          e.originalEvent.dataTransfer.setData('text/plain',name);
+        }
+        requestAnimationFrame(()=>{$tr.addClass('dragging')});
+      })
+      .on('dragend',clearDragState);
+    $tr.append($('<td>',{class:'drag-cell'}).append($handle));
+    $tr.append($('<td>').append($('<input>',{
+      type:'checkbox',
+      checked:checkedRows?checkedRows.has(name):true,
+      title:'Check to include in bulk actions'
+    })));
     $tr.append($('<td>',{class:'sn'}).text(name));
     $tr.append($('<td>',{class:'ss2',title:'Resolved source: '+src}).text(src));
     const $sel=$('<select>',{title:'Policy for this rule set'}).html('<option>Proxy</option><option>DIRECT</option><option>REJECT</option>').val(v.policy)

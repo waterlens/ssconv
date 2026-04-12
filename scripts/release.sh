@@ -35,10 +35,15 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 # Update version in all Cargo.toml files
-sed -i.bak "0,/^version = \".*\"/s//version = \"${VERSION}\"/" Cargo.toml
-sed -i.bak "0,/^version = \".*\"/s//version = \"${VERSION}\"/" crates/ssconv-core/Cargo.toml
-sed -i.bak "0,/^version = \".*\"/s//version = \"${VERSION}\"/" crates/ssconv-wasm/Cargo.toml
+sed -i.bak '1,/^version = ".*"$/s/^version = ".*"$/version = "'"${VERSION}"'"/' Cargo.toml
+sed -i.bak '1,/^version = ".*"$/s/^version = ".*"$/version = "'"${VERSION}"'"/' crates/ssconv-core/Cargo.toml
+sed -i.bak '1,/^version = ".*"$/s/^version = ".*"$/version = "'"${VERSION}"'"/' crates/ssconv-wasm/Cargo.toml
 rm -f Cargo.toml.bak crates/ssconv-core/Cargo.toml.bak crates/ssconv-wasm/Cargo.toml.bak
+
+if [[ -z "$(git diff -- Cargo.toml crates/ssconv-core/Cargo.toml crates/ssconv-wasm/Cargo.toml)" ]]; then
+    echo "error: version bump produced no manifest changes." >&2
+    exit 1
+fi
 
 # Update Cargo.lock
 cargo check --quiet 2>/dev/null

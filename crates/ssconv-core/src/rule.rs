@@ -636,7 +636,6 @@ mod tests {
         assert_eq!(rules.len(), 2);
     }
 
-    #[test]
     // -- rule_format tests --
     #[test]
     fn test_rule_format_raw_yaml_url() {
@@ -657,6 +656,7 @@ mod tests {
         assert_eq!(rule_format("geosite:cn"), "yaml");
     }
 
+    #[test]
     fn test_yaml_still_works_when_list_support_added() {
         let yaml = "payload:\n  - google.com\n  - youtube.com\n";
         let rules = parse_rule_set(yaml, &RuleBehavior::Domain, "Proxy").unwrap();

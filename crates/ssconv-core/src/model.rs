@@ -15,6 +15,14 @@ pub struct ProxyNode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ProxyProtocol {
+    #[serde(rename = "direct")]
+    Direct(Box<ProxyMappingConfig>),
+    #[serde(rename = "reject")]
+    Reject(Box<ProxyMappingConfig>),
+    #[serde(rename = "reject-drop")]
+    RejectDrop(Box<ProxyMappingConfig>),
+    #[serde(rename = "dns")]
+    Dns(Box<ProxyMappingConfig>),
     #[serde(rename = "ss")]
     Shadowsocks(ShadowsocksConfig),
     #[serde(rename = "vmess")]
@@ -25,14 +33,53 @@ pub enum ProxyProtocol {
     Vless(Box<VlessConfig>),
     #[serde(rename = "ssr")]
     Ssr(SsrConfig),
+    #[serde(rename = "snell")]
+    Snell(Box<ProxyMappingConfig>),
+    #[serde(rename = "hysteria")]
+    Hysteria(Box<ProxyMappingConfig>),
     #[serde(rename = "hysteria2")]
     Hysteria2(Hysteria2Config),
+    #[serde(rename = "wireguard")]
+    WireGuard(Box<ProxyMappingConfig>),
     #[serde(rename = "tuic")]
     Tuic(TuicConfig),
+    #[serde(rename = "ssh")]
+    Ssh(Box<ProxyMappingConfig>),
+    #[serde(rename = "mieru")]
+    Mieru(Box<ProxyMappingConfig>),
+    #[serde(rename = "anytls")]
+    AnyTls(Box<ProxyMappingConfig>),
+    #[serde(rename = "sudoku")]
+    Sudoku(Box<ProxyMappingConfig>),
+    #[serde(rename = "masque")]
+    Masque(Box<ProxyMappingConfig>),
+    #[serde(rename = "trusttunnel")]
+    TrustTunnel(Box<ProxyMappingConfig>),
+    #[serde(rename = "openvpn")]
+    OpenVpn(Box<ProxyMappingConfig>),
+    #[serde(rename = "tailscale")]
+    Tailscale(Box<ProxyMappingConfig>),
+    #[serde(rename = "gost-relay")]
+    GostRelay(Box<ProxyMappingConfig>),
     #[serde(rename = "socks5")]
     Socks5(Socks5Config),
     #[serde(rename = "http")]
     Http(HttpProxyConfig),
+    /// A proxy entry preserved as-is from YAML input.
+    ///
+    /// This keeps ssconv compatible with protocols and fields that are newer
+    /// than ssconv's typed share-link model.
+    #[serde(rename = "raw")]
+    Raw {
+        #[serde(skip)]
+        value: serde_yaml::Mapping,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProxyMappingConfig {
+    #[serde(skip)]
+    pub value: serde_yaml::Mapping,
 }
 
 // ---------------------------------------------------------------------------
@@ -54,8 +101,8 @@ pub struct ShadowsocksConfig {
 }
 
 /// Returns true if the cipher is a SIP-2022 / 2022-blake3-* method.
-/// Mihomo handles these natively but they require base64 keys rather than
-/// plain-text passwords, and may use multi-key (server:user) format.
+/// These methods require base64 keys rather than plain-text passwords, and may
+/// use multi-key (server:user) format.
 pub fn is_sip2022_cipher(cipher: &str) -> bool {
     cipher.starts_with("2022-blake3-")
 }
@@ -117,7 +164,7 @@ pub struct TrojanConfig {
 // ---------------------------------------------------------------------------
 // VLESS
 //
-// Mihomo VLESS fields reference:
+// VLESS proxy fields:
 //   type, server, port, uuid, flow, tls, servername,
 //   client-fingerprint, alpn, skip-cert-verify, network,
 //   reality-opts { public-key, short-id, spider-x },
@@ -166,7 +213,7 @@ pub struct VlessConfig {
     pub reality_opts: Option<RealityOpts>,
 
     // -- Encrypted Client Hello --
-    /// If true, emit `ech-opts: { enable: true }` in Mihomo output.
+    /// If true, emit `ech-opts: { enable: true }` in YAML output.
     /// If ech_config is also set, include it as `ech-opts.config`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ech: Option<bool>,
@@ -211,7 +258,7 @@ pub struct H2Opts {
 }
 
 /// TCP HTTP obfuscation options (headerType=http in VLESS share links).
-/// Mihomo emits this under `http-opts` when `network: http`.
+/// Emitted under `http-opts` when `network: http`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HttpOpts {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,7 +292,7 @@ pub struct SsrConfig {
 // ---------------------------------------------------------------------------
 // Hysteria2
 //
-// Mihomo hysteria2 fields:
+// Hysteria2 proxy fields:
 //   type, server, port, password, obfs, obfs-password,
 //   sni, alpn, skip-cert-verify, fingerprint, up, down, udp
 //
@@ -278,7 +325,7 @@ pub struct Hysteria2Config {
 // ---------------------------------------------------------------------------
 // TUIC (v5)
 //
-// Mihomo tuic fields:
+// TUIC proxy fields:
 //   type, server, port, uuid, password,
 //   congestion-controller, alpn, sni,
 //   disable-sni, reduce-rtt, udp-relay-mode,
@@ -559,7 +606,7 @@ fn default_behavior() -> RuleBehavior {
 }
 
 // ---------------------------------------------------------------------------
-// Clash generation options
+// YAML generation options
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -289,16 +289,16 @@ fn test_vmess_subscription_parsing() {
 }
 
 #[test]
-fn test_clash_yaml_subscription_parsing() {
-    let clash_sub = r#"
+fn test_proxy_yaml_subscription_parsing() {
+    let proxy_yaml = r#"
 proxies:
-  - name: "clash-ss"
+  - name: "yaml-ss"
     type: ss
     server: ss.example.com
     port: 8388
     cipher: aes-256-gcm
     password: test123
-  - name: "clash-trojan"
+  - name: "yaml-trojan"
     type: trojan
     server: trojan.example.com
     port: 443
@@ -306,17 +306,14 @@ proxies:
     sni: trojan.example.com
 "#;
 
-    let output = convert_sub(clash_sub);
+    let output = convert_sub(proxy_yaml);
     let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
     let proxies = yaml.get("proxies").unwrap().as_sequence().unwrap();
     assert_eq!(proxies.len(), 2);
-    assert_eq!(
-        proxies[0].get("name").unwrap().as_str().unwrap(),
-        "clash-ss"
-    );
+    assert_eq!(proxies[0].get("name").unwrap().as_str().unwrap(), "yaml-ss");
     assert_eq!(
         proxies[1].get("name").unwrap().as_str().unwrap(),
-        "clash-trojan"
+        "yaml-trojan"
     );
 }
 
@@ -471,7 +468,7 @@ fn test_vless_header_type_http_yaml() {
     let output = convert_sub(link);
     let p = get_first_proxy(&output);
     assert_eq!(p.get("type").unwrap().as_str().unwrap(), "vless");
-    // TCP+headerType=http becomes network "http" in Mihomo
+    // TCP+headerType=http becomes network "http" in output YAML.
     assert_eq!(p.get("network").unwrap().as_str().unwrap(), "http");
     let http = p.get("http-opts").expect("should have http-opts");
     assert_eq!(http.get("method").unwrap().as_str().unwrap(), "GET");
@@ -687,14 +684,14 @@ socks5://u:p@socks.example.com:1080#SOCKS5"#
 }
 
 // ---------------------------------------------------------------------------
-// Clash YAML subscription with new types
+// YAML subscription with new types
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_clash_yaml_with_new_protocol_types() {
-    let clash_sub = r#"
+fn test_proxy_yaml_with_new_protocol_types() {
+    let proxy_yaml = r#"
 proxies:
-  - name: "clash-vless"
+  - name: "yaml-vless"
     type: vless
     server: vless.example.com
     port: 443
@@ -704,13 +701,13 @@ proxies:
     servername: vless.example.com
     ws-opts:
       path: /vless
-  - name: "clash-hy2"
+  - name: "yaml-hy2"
     type: hysteria2
     server: hy2.example.com
     port: 443
     password: hypass
     sni: hy2.example.com
-  - name: "clash-tuic"
+  - name: "yaml-tuic"
     type: tuic
     server: tuic.example.com
     port: 443
@@ -719,7 +716,7 @@ proxies:
     congestion-controller: bbr
 "#;
 
-    let output = convert_sub(clash_sub);
+    let output = convert_sub(proxy_yaml);
     let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
     let proxies = yaml.get("proxies").unwrap().as_sequence().unwrap();
     assert_eq!(proxies.len(), 3);
@@ -738,6 +735,163 @@ proxies:
             .unwrap(),
         "bbr"
     );
+}
+
+#[test]
+fn test_proxy_yaml_preserves_known_proxy_type_fields() {
+    let proxy_yaml = r#"
+proxies:
+  - name: "anytls-node"
+    type: anytls
+    server: anytls.example.com
+    port: 443
+    password: secret
+    client-fingerprint: chrome
+    idle-session-check-interval: 30
+    idle-session-timeout: 30
+    min-idle-session: 0
+    alpn:
+      - h2
+    sni: example.com
+    skip-cert-verify: true
+    udp: true
+    tfo: false
+  - name: "wireguard-node"
+    type: wireguard
+    ip: 172.16.0.2
+    private-key: client-key
+    server: wg.example.com
+    port: 51820
+    public-key: server-key
+    reserved:
+      - 1
+      - 2
+      - 3
+  - name: "reject-node"
+    type: reject
+"#;
+
+    let output = convert_sub(proxy_yaml);
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let proxies = yaml.get("proxies").unwrap().as_sequence().unwrap();
+    assert_eq!(proxies.len(), 3);
+
+    let anytls = &proxies[0];
+    assert_eq!(anytls.get("type").unwrap().as_str().unwrap(), "anytls");
+    assert_eq!(
+        anytls.get("client-fingerprint").unwrap().as_str().unwrap(),
+        "chrome"
+    );
+    assert_eq!(
+        anytls
+            .get("idle-session-timeout")
+            .unwrap()
+            .as_u64()
+            .unwrap(),
+        30
+    );
+    assert!(!anytls.get("tfo").unwrap().as_bool().unwrap());
+
+    let wireguard = &proxies[1];
+    assert_eq!(
+        wireguard.get("type").unwrap().as_str().unwrap(),
+        "wireguard"
+    );
+    assert!(wireguard.get("reserved").unwrap().as_sequence().is_some());
+
+    let reject = &proxies[2];
+    assert_eq!(reject.get("type").unwrap().as_str().unwrap(), "reject");
+    assert!(reject.get("server").is_none());
+}
+
+#[test]
+fn test_proxy_yaml_preserves_all_known_outbound_proxy_types() {
+    let proxy_yaml = r#"
+proxies:
+  - { name: "direct-node", type: direct }
+  - { name: "reject-node", type: reject }
+  - { name: "reject-drop-node", type: reject-drop }
+  - { name: "dns-node", type: dns }
+  - { name: "snell-node", type: snell, server: snell.example.com, port: 443, psk: secret }
+  - { name: "hysteria-node", type: hysteria, server: hy.example.com, port: 443, auth-str: secret, up: "30 Mbps", down: "200 Mbps" }
+  - { name: "wireguard-node", type: wireguard, ip: 172.16.0.2, private-key: client-key, server: wg.example.com, port: 51820, public-key: server-key }
+  - { name: "ssh-node", type: ssh, server: ssh.example.com, port: 22, username: user, password: pass }
+  - { name: "mieru-node", type: mieru, server: mieru.example.com, port: 2999, transport: TCP, username: user, password: pass }
+  - { name: "anytls-node", type: anytls, server: anytls.example.com, port: 443, password: pass }
+  - { name: "sudoku-node", type: sudoku, server: sudoku.example.com, port: 443, password: pass }
+  - { name: "masque-node", type: masque, server: masque.example.com, port: 443, private-key: private, public-key: public, ip: 172.16.0.2 }
+  - { name: "trusttunnel-node", type: trusttunnel, server: trust.example.com, port: 443, username: user, password: pass }
+  - { name: "openvpn-node", type: openvpn, server: ovpn.example.com, port: 1194, ca: ca, tls-crypt: tls }
+  - { name: "tailscale-node", type: tailscale }
+  - { name: "gost-relay-node", type: gost-relay, server: gost.example.com, port: 443 }
+"#;
+
+    let output = convert_sub(proxy_yaml);
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let proxies = yaml.get("proxies").unwrap().as_sequence().unwrap();
+    let types: Vec<&str> = proxies
+        .iter()
+        .map(|p| p.get("type").unwrap().as_str().unwrap())
+        .collect();
+
+    assert_eq!(
+        types,
+        vec![
+            "direct",
+            "reject",
+            "reject-drop",
+            "dns",
+            "snell",
+            "hysteria",
+            "wireguard",
+            "ssh",
+            "mieru",
+            "anytls",
+            "sudoku",
+            "masque",
+            "trusttunnel",
+            "openvpn",
+            "tailscale",
+            "gost-relay"
+        ]
+    );
+}
+
+#[test]
+fn test_anytls_link_yaml() {
+    let link = "anytls://secret@anytls.example.com:443/?sni=real.example.com&insecure=1&alpn=h2,http/1.1&udp=1&idle-session-timeout=30#AnyTLS";
+    let output = convert_sub(link);
+    let p = get_first_proxy(&output);
+
+    assert_eq!(p.get("name").unwrap().as_str().unwrap(), "AnyTLS");
+    assert_eq!(p.get("type").unwrap().as_str().unwrap(), "anytls");
+    assert_eq!(
+        p.get("server").unwrap().as_str().unwrap(),
+        "anytls.example.com"
+    );
+    assert_eq!(p.get("password").unwrap().as_str().unwrap(), "secret");
+    assert_eq!(p.get("sni").unwrap().as_str().unwrap(), "real.example.com");
+    assert!(p.get("skip-cert-verify").unwrap().as_bool().unwrap());
+    assert!(p.get("udp").unwrap().as_bool().unwrap());
+    assert_eq!(p.get("idle-session-timeout").unwrap().as_u64().unwrap(), 30);
+    assert_eq!(p.get("alpn").unwrap().as_sequence().unwrap().len(), 2);
+}
+
+#[test]
+fn test_hysteria_link_yaml() {
+    let link = "hysteria://hy.example.com:443?protocol=udp&auth=token&peer=sni.example.com&insecure=1&upmbps=100&downmbps=200&obfs=xplus&obfsParam=obfspass#HY";
+    let output = convert_sub(link);
+    let p = get_first_proxy(&output);
+
+    assert_eq!(p.get("name").unwrap().as_str().unwrap(), "HY");
+    assert_eq!(p.get("type").unwrap().as_str().unwrap(), "hysteria");
+    assert_eq!(p.get("auth").unwrap().as_str().unwrap(), "token");
+    assert_eq!(p.get("sni").unwrap().as_str().unwrap(), "sni.example.com");
+    assert!(p.get("skip-cert-verify").unwrap().as_bool().unwrap());
+    assert_eq!(p.get("up-speed").unwrap().as_u64().unwrap(), 100);
+    assert_eq!(p.get("down-speed").unwrap().as_u64().unwrap(), 200);
+    assert_eq!(p.get("obfs").unwrap().as_str().unwrap(), "obfspass");
+    assert_eq!(p.get("obfs-protocol").unwrap().as_str().unwrap(), "xplus");
 }
 
 // ---------------------------------------------------------------------------

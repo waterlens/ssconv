@@ -7,7 +7,7 @@ CLI, HTTP, and (future) WASM.
 
 ## Features
 
-- **Subscription parsing** -- SS (SIP002 + legacy), VMess, Trojan, VLESS, SSR, Hysteria2, TUIC, SOCKS5, HTTP proxy links, base64-encoded lists, Clash YAML
+- **Subscription parsing** -- SS (SIP002 + legacy), VMess, Trojan, VLESS, SSR, Hysteria, Hysteria2, AnyTLS, TUIC, SOCKS5, HTTP proxy links, base64-encoded lists, Clash / Mihomo YAML with expanded outbound proxy type support
 - **Clash / Mihomo generation** -- complete YAML configs with proxies, proxy-groups, rules, rule-providers, sniffer, and DNS
 - **External rule mixing** -- fetch, cache, and compile rule sets from [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script), or any URL
 - **Single-URL request model** -- the entire conversion request can be encoded into one shareable URL

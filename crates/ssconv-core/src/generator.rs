@@ -96,7 +96,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     config.insert(Value::String("proxies".into()), Value::Sequence(proxies));
 
     // Auto-create per-service proxy-groups for each rule set.
-    // Each rule routes to a group named after the source (e.g. "Apple" for "Clash:Apple").
+    // Each rule routes to a group named after its source shorthand.
     // The policy (e.g. "Proxy") becomes the default selection in that group.
     let existing_group_names: std::collections::HashSet<String> = output
         .request
@@ -331,6 +331,10 @@ fn emit_h2_opts(map: &mut Mapping, h2: &H2Opts) {
 // ---------------------------------------------------------------------------
 
 fn proxy_to_value(node: &ProxyNode) -> Value {
+    if let Some(value) = proxy_mapping_value(&node.protocol) {
+        return Value::Mapping(value.clone());
+    }
+
     let mut map = Mapping::new();
     map.insert(
         Value::String("name".into()),
@@ -347,9 +351,51 @@ fn proxy_to_value(node: &ProxyNode) -> Value {
         ProxyProtocol::Tuic(t) => emit_tuic(&mut map, t),
         ProxyProtocol::Socks5(s) => emit_socks5(&mut map, s),
         ProxyProtocol::Http(h) => emit_http(&mut map, h),
+        ProxyProtocol::Direct(_)
+        | ProxyProtocol::Reject(_)
+        | ProxyProtocol::RejectDrop(_)
+        | ProxyProtocol::Dns(_)
+        | ProxyProtocol::Snell(_)
+        | ProxyProtocol::Hysteria(_)
+        | ProxyProtocol::WireGuard(_)
+        | ProxyProtocol::Ssh(_)
+        | ProxyProtocol::Mieru(_)
+        | ProxyProtocol::AnyTls(_)
+        | ProxyProtocol::Sudoku(_)
+        | ProxyProtocol::Masque(_)
+        | ProxyProtocol::TrustTunnel(_)
+        | ProxyProtocol::OpenVpn(_)
+        | ProxyProtocol::Tailscale(_)
+        | ProxyProtocol::GostRelay(_)
+        | ProxyProtocol::Raw { .. } => {
+            unreachable!("preserved proxies are returned before typed emission")
+        }
     }
 
     Value::Mapping(map)
+}
+
+fn proxy_mapping_value(protocol: &ProxyProtocol) -> Option<&Mapping> {
+    match protocol {
+        ProxyProtocol::Direct(p)
+        | ProxyProtocol::Reject(p)
+        | ProxyProtocol::RejectDrop(p)
+        | ProxyProtocol::Dns(p)
+        | ProxyProtocol::Snell(p)
+        | ProxyProtocol::Hysteria(p)
+        | ProxyProtocol::WireGuard(p)
+        | ProxyProtocol::Ssh(p)
+        | ProxyProtocol::Mieru(p)
+        | ProxyProtocol::AnyTls(p)
+        | ProxyProtocol::Sudoku(p)
+        | ProxyProtocol::Masque(p)
+        | ProxyProtocol::TrustTunnel(p)
+        | ProxyProtocol::OpenVpn(p)
+        | ProxyProtocol::Tailscale(p)
+        | ProxyProtocol::GostRelay(p) => Some(&p.value),
+        ProxyProtocol::Raw { value } => Some(value),
+        _ => None,
+    }
 }
 
 fn emit_ss(map: &mut Mapping, ss: &ShadowsocksConfig) {

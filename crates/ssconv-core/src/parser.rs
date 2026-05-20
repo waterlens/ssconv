@@ -7,14 +7,14 @@ use std::collections::BTreeMap;
 /// Parse subscription content into a list of proxy nodes.
 ///
 /// Attempts detection in order:
-/// 1. Clash YAML (has `proxies` key)
+/// 1. Clash YAML config (has `proxies` key)
 /// 2. Base64-encoded link list
 /// 3. Plain-text link list (one per line)
 pub fn parse_subscription(content: &str) -> Result<Vec<ProxyNode>> {
     let trimmed = content.trim();
 
-    // Try Clash YAML first
-    if let Some(nodes) = try_parse_clash_yaml(trimmed) {
+    // Try Clash YAML config first.
+    if let Some(nodes) = try_parse_proxy_yaml(trimmed) {
         return Ok(nodes);
     }
 
@@ -36,12 +36,12 @@ pub fn parse_subscription(content: &str) -> Result<Vec<ProxyNode>> {
     ))
 }
 
-fn try_parse_clash_yaml(content: &str) -> Option<Vec<ProxyNode>> {
+fn try_parse_proxy_yaml(content: &str) -> Option<Vec<ProxyNode>> {
     let value: serde_yaml::Value = serde_yaml::from_str(content).ok()?;
     let proxies = value.get("proxies")?.as_sequence()?;
     let mut nodes = Vec::new();
     for proxy in proxies {
-        if let Some(node) = parse_clash_proxy(proxy) {
+        if let Some(node) = parse_yaml_proxy(proxy) {
             nodes.push(node);
         }
     }
@@ -51,21 +51,60 @@ fn try_parse_clash_yaml(content: &str) -> Option<Vec<ProxyNode>> {
     Some(nodes)
 }
 
-fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
+fn parse_yaml_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
     let map = value.as_mapping()?;
     let name = yaml_str(map, "name")?.to_string();
     let proxy_type = yaml_str(map, "type")?;
+    let protocol = parse_typed_yaml_proxy(proxy_type, map)
+        .unwrap_or_else(|| parse_known_proxy_protocol(proxy_type, map));
+
+    Some(ProxyNode { name, protocol })
+}
+
+// ---------------------------------------------------------------------------
+// Clash YAML helpers
+// ---------------------------------------------------------------------------
+
+fn yaml_str<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a str> {
+    map.get(serde_yaml::Value::String(key.into()))?.as_str()
+}
+
+fn parse_known_proxy_protocol(proxy_type: &str, map: &serde_yaml::Mapping) -> ProxyProtocol {
+    let config = || Box::new(ProxyMappingConfig { value: map.clone() });
+
+    match proxy_type {
+        "direct" => ProxyProtocol::Direct(config()),
+        "reject" => ProxyProtocol::Reject(config()),
+        "reject-drop" => ProxyProtocol::RejectDrop(config()),
+        "dns" => ProxyProtocol::Dns(config()),
+        "snell" => ProxyProtocol::Snell(config()),
+        "hysteria" => ProxyProtocol::Hysteria(config()),
+        "wireguard" => ProxyProtocol::WireGuard(config()),
+        "ssh" => ProxyProtocol::Ssh(config()),
+        "mieru" => ProxyProtocol::Mieru(config()),
+        "anytls" => ProxyProtocol::AnyTls(config()),
+        "sudoku" => ProxyProtocol::Sudoku(config()),
+        "masque" => ProxyProtocol::Masque(config()),
+        "trusttunnel" | "trust-tunnel" => ProxyProtocol::TrustTunnel(config()),
+        "openvpn" | "open-vpn" => ProxyProtocol::OpenVpn(config()),
+        "tailscale" => ProxyProtocol::Tailscale(config()),
+        "gost-relay" | "gostrelay" => ProxyProtocol::GostRelay(config()),
+        _ => ProxyProtocol::Raw { value: map.clone() },
+    }
+}
+
+fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option<ProxyProtocol> {
     let server = yaml_str(map, "server")?.to_string();
     let port = yaml_u64(map, "port")? as u16;
 
     let get_str = |key: &str| yaml_str(map, key).map(|s| s.to_string());
     let get_bool = |key: &str| yaml_bool(map, key);
 
-    let ws_opts = parse_clash_ws_opts(map);
-    let grpc_opts = parse_clash_grpc_opts(map);
+    let ws_opts = parse_yaml_ws_opts(map);
+    let grpc_opts = parse_yaml_grpc_opts(map);
 
-    let protocol = match proxy_type {
-        "ss" => ProxyProtocol::Shadowsocks(ShadowsocksConfig {
+    match proxy_type {
+        "ss" => Some(ProxyProtocol::Shadowsocks(ShadowsocksConfig {
             server,
             port,
             cipher: get_str("cipher").unwrap_or_else(|| "aes-256-gcm".into()),
@@ -73,8 +112,8 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
             plugin: get_str("plugin"),
             plugin_opts: get_str("plugin-opts"),
             udp: get_bool("udp"),
-        }),
-        "vmess" => ProxyProtocol::Vmess(VmessConfig {
+        })),
+        "vmess" => Some(ProxyProtocol::Vmess(VmessConfig {
             server,
             port,
             uuid: get_str("uuid")?,
@@ -88,8 +127,8 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
             grpc_opts,
             skip_cert_verify: get_bool("skip-cert-verify"),
             udp: get_bool("udp"),
-        }),
-        "trojan" => ProxyProtocol::Trojan(TrojanConfig {
+        })),
+        "trojan" => Some(ProxyProtocol::Trojan(TrojanConfig {
             server,
             port,
             password: get_str("password")?,
@@ -99,7 +138,7 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
             ws_opts,
             grpc_opts,
             udp: get_bool("udp"),
-        }),
+        })),
         "vless" => {
             let reality_opts = map
                 .get(serde_yaml::Value::String("reality-opts".into()))
@@ -114,9 +153,9 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
                         spider_x: spx,
                     })
                 });
-            let h2_opts = parse_clash_h2_opts(map);
-            let http_opts = parse_clash_http_opts(map);
-            let alpn = parse_clash_string_seq(map, "alpn");
+            let h2_opts = parse_yaml_h2_opts(map);
+            let http_opts = parse_yaml_http_opts(map);
+            let alpn = parse_yaml_string_seq(map, "alpn");
             let ech = map
                 .get(serde_yaml::Value::String("ech-opts".into()))
                 .and_then(|v| {
@@ -129,7 +168,7 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
                     let m = v.as_mapping()?;
                     yaml_str(m, "config").map(|s| s.to_string())
                 });
-            ProxyProtocol::Vless(Box::new(VlessConfig {
+            Some(ProxyProtocol::Vless(Box::new(VlessConfig {
                 server,
                 port,
                 uuid: get_str("uuid")?,
@@ -149,9 +188,9 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
                 http_opts,
                 packet_encoding: get_str("packet-encoding"),
                 udp: get_bool("udp"),
-            }))
+            })))
         }
-        "ssr" => ProxyProtocol::Ssr(SsrConfig {
+        "ssr" => Some(ProxyProtocol::Ssr(SsrConfig {
             server,
             port,
             cipher: get_str("cipher")?,
@@ -161,10 +200,10 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
             protocol_param: get_str("protocol-param"),
             obfs_param: get_str("obfs-param"),
             udp: get_bool("udp"),
-        }),
+        })),
         "hysteria2" => {
-            let alpn = parse_clash_string_seq(map, "alpn");
-            ProxyProtocol::Hysteria2(Hysteria2Config {
+            let alpn = parse_yaml_string_seq(map, "alpn");
+            Some(ProxyProtocol::Hysteria2(Hysteria2Config {
                 server,
                 port,
                 password: get_str("password")?,
@@ -175,11 +214,11 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
                 skip_cert_verify: get_bool("skip-cert-verify"),
                 fingerprint: get_str("fingerprint"),
                 udp: get_bool("udp"),
-            })
+            }))
         }
         "tuic" => {
-            let alpn = parse_clash_string_seq(map, "alpn");
-            ProxyProtocol::Tuic(TuicConfig {
+            let alpn = parse_yaml_string_seq(map, "alpn");
+            Some(ProxyProtocol::Tuic(TuicConfig {
                 server,
                 port,
                 uuid: get_str("uuid")?,
@@ -192,9 +231,9 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
                 udp_relay_mode: get_str("udp-relay-mode"),
                 skip_cert_verify: get_bool("skip-cert-verify"),
                 udp: get_bool("udp"),
-            })
+            }))
         }
-        "socks5" => ProxyProtocol::Socks5(Socks5Config {
+        "socks5" => Some(ProxyProtocol::Socks5(Socks5Config {
             server,
             port,
             username: get_str("username"),
@@ -203,8 +242,8 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
             sni: get_str("sni"),
             skip_cert_verify: get_bool("skip-cert-verify"),
             udp: get_bool("udp"),
-        }),
-        "http" => ProxyProtocol::Http(HttpProxyConfig {
+        })),
+        "http" => Some(ProxyProtocol::Http(HttpProxyConfig {
             server,
             port,
             username: get_str("username"),
@@ -212,19 +251,9 @@ fn parse_clash_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
             tls: get_bool("tls").unwrap_or(false),
             sni: get_str("sni"),
             skip_cert_verify: get_bool("skip-cert-verify"),
-        }),
-        _ => return None, // unsupported type, skip
-    };
-
-    Some(ProxyNode { name, protocol })
-}
-
-// ---------------------------------------------------------------------------
-// Clash YAML helpers
-// ---------------------------------------------------------------------------
-
-fn yaml_str<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a str> {
-    map.get(serde_yaml::Value::String(key.into()))?.as_str()
+        })),
+        _ => None,
+    }
 }
 
 fn yaml_bool(map: &serde_yaml::Mapping, key: &str) -> Option<bool> {
@@ -235,7 +264,7 @@ fn yaml_u64(map: &serde_yaml::Mapping, key: &str) -> Option<u64> {
     map.get(serde_yaml::Value::String(key.into()))?.as_u64()
 }
 
-fn parse_clash_ws_opts(map: &serde_yaml::Mapping) -> Option<WsOpts> {
+fn parse_yaml_ws_opts(map: &serde_yaml::Mapping) -> Option<WsOpts> {
     let v = map.get(serde_yaml::Value::String("ws-opts".into()))?;
     let m = v.as_mapping()?;
     let path = yaml_str(m, "path").map(|s| s.to_string());
@@ -258,7 +287,7 @@ fn parse_clash_ws_opts(map: &serde_yaml::Mapping) -> Option<WsOpts> {
     Some(WsOpts { path, headers })
 }
 
-fn parse_clash_grpc_opts(map: &serde_yaml::Mapping) -> Option<GrpcOpts> {
+fn parse_yaml_grpc_opts(map: &serde_yaml::Mapping) -> Option<GrpcOpts> {
     let v = map.get(serde_yaml::Value::String("grpc-opts".into()))?;
     let m = v.as_mapping()?;
     let service_name = yaml_str(m, "grpc-service-name").map(|s| s.to_string());
@@ -267,19 +296,19 @@ fn parse_clash_grpc_opts(map: &serde_yaml::Mapping) -> Option<GrpcOpts> {
     })
 }
 
-fn parse_clash_h2_opts(map: &serde_yaml::Mapping) -> Option<H2Opts> {
+fn parse_yaml_h2_opts(map: &serde_yaml::Mapping) -> Option<H2Opts> {
     let v = map.get(serde_yaml::Value::String("h2-opts".into()))?;
     let m = v.as_mapping()?;
-    let host = parse_clash_string_seq(m, "host");
+    let host = parse_yaml_string_seq(m, "host");
     let path = yaml_str(m, "path").map(|s| s.to_string());
     Some(H2Opts { host, path })
 }
 
-fn parse_clash_http_opts(map: &serde_yaml::Mapping) -> Option<HttpOpts> {
+fn parse_yaml_http_opts(map: &serde_yaml::Mapping) -> Option<HttpOpts> {
     let v = map.get(serde_yaml::Value::String("http-opts".into()))?;
     let m = v.as_mapping()?;
     let method = yaml_str(m, "method").map(|s| s.to_string());
-    let path = parse_clash_string_seq(m, "path");
+    let path = parse_yaml_string_seq(m, "path");
     let headers = m
         .get(serde_yaml::Value::String("headers".into()))
         .and_then(|v| {
@@ -313,7 +342,7 @@ fn parse_clash_http_opts(map: &serde_yaml::Mapping) -> Option<HttpOpts> {
     })
 }
 
-fn parse_clash_string_seq(map: &serde_yaml::Mapping, key: &str) -> Option<Vec<String>> {
+fn parse_yaml_string_seq(map: &serde_yaml::Mapping, key: &str) -> Option<Vec<String>> {
     let v = map.get(serde_yaml::Value::String(key.into()))?;
     let seq = v.as_sequence()?;
     let items: Vec<String> = seq
@@ -360,6 +389,10 @@ pub fn parse_proxy_link(link: &str) -> Result<ProxyNode> {
         parse_vless_link(link)
     } else if link.starts_with("ssr://") {
         parse_ssr_link(link)
+    } else if link.starts_with("anytls://") {
+        parse_anytls_link(link)
+    } else if link.starts_with("hysteria://") || link.starts_with("hy://") {
+        parse_hysteria_link(link)
     } else if link.starts_with("hysteria2://") || link.starts_with("hy2://") {
         parse_hysteria2_link(link)
     } else if link.starts_with("tuic://") {
@@ -866,6 +899,103 @@ fn parse_ssr_link(link: &str) -> Result<ProxyNode> {
 }
 
 // ===========================================================================
+// AnyTLS
+//
+// URI format:
+//   anytls://password@host:port/?sni=...&insecure=1#name
+// ===========================================================================
+
+fn parse_anytls_link(link: &str) -> Result<ProxyNode> {
+    let rest = link
+        .strip_prefix("anytls://")
+        .ok_or_else(|| SsconvError::InvalidProxyLink("anytls: bad scheme".into()))?;
+    let (main, fragment) = split_fragment(rest);
+    let (userinfo, server_part) = main
+        .split_once('@')
+        .ok_or_else(|| SsconvError::InvalidProxyLink("anytls: no @".into()))?;
+    let password = url_decode(userinfo);
+    let (host_part, query) = split_query(server_part);
+    let host_port = strip_uri_path(host_part);
+    let (server, port) = parse_host_port_default(host_port, 443)?;
+    let params = parse_query_params(query);
+    let name = fragment.unwrap_or_else(|| format!("{server}:{port}"));
+
+    let mut map = base_proxy_link_map(&name, "anytls", &server, port);
+    insert_yaml_str(&mut map, "password", &password);
+    copy_query_params_to_yaml(&mut map, &params);
+    if let Some(v) = params.get("insecure") {
+        insert_yaml_bool(&mut map, "skip-cert-verify", parse_bool_literal(v));
+        map.remove(serde_yaml::Value::String("insecure".into()));
+    }
+
+    Ok(ProxyNode {
+        name,
+        protocol: ProxyProtocol::AnyTls(Box::new(ProxyMappingConfig { value: map })),
+    })
+}
+
+// ===========================================================================
+// Hysteria v1 / hy
+//
+// URI format:
+//   hysteria://host:port?protocol=udp&auth=...&peer=sni&insecure=1&upmbps=100&downmbps=100#name
+// ===========================================================================
+
+fn parse_hysteria_link(link: &str) -> Result<ProxyNode> {
+    let rest = if let Some(r) = link.strip_prefix("hysteria://") {
+        r
+    } else if let Some(r) = link.strip_prefix("hy://") {
+        r
+    } else {
+        return Err(SsconvError::InvalidProxyLink("hysteria: bad scheme".into()));
+    };
+    let (main, fragment) = split_fragment(rest);
+    let (host_part, query) = split_query(main);
+    let host_port = strip_uri_path(host_part);
+    let (server, port) = parse_host_port_default(host_port, 443)?;
+    let params = parse_query_params(query);
+    let name = fragment.unwrap_or_else(|| format!("{server}:{port}"));
+
+    let mut map = base_proxy_link_map(&name, "hysteria", &server, port);
+    copy_query_params_to_yaml(&mut map, &params);
+    if let Some(v) = params.get("peer") {
+        insert_yaml_str(&mut map, "sni", v);
+        map.remove(serde_yaml::Value::String("peer".into()));
+    }
+    if let Some(v) = params.get("insecure") {
+        insert_yaml_bool(&mut map, "skip-cert-verify", parse_bool_literal(v));
+        map.remove(serde_yaml::Value::String("insecure".into()));
+    }
+    if let Some(v) = params.get("upmbps") {
+        if let Ok(n) = v.parse::<u64>() {
+            insert_yaml_number(&mut map, "up-speed", n);
+        }
+        map.remove(serde_yaml::Value::String("upmbps".into()));
+    }
+    if let Some(v) = params.get("downmbps") {
+        if let Ok(n) = v.parse::<u64>() {
+            insert_yaml_number(&mut map, "down-speed", n);
+        }
+        map.remove(serde_yaml::Value::String("downmbps".into()));
+    }
+    if params.contains_key("obfs") && params.contains_key("obfsParam") {
+        if let Some(v) = params.get("obfs") {
+            insert_yaml_str(&mut map, "obfs-protocol", v);
+        }
+        map.remove(serde_yaml::Value::String("obfs".into()));
+    }
+    if let Some(v) = params.get("obfsParam") {
+        insert_yaml_str(&mut map, "obfs", v);
+        map.remove(serde_yaml::Value::String("obfsParam".into()));
+    }
+
+    Ok(ProxyNode {
+        name,
+        protocol: ProxyProtocol::Hysteria(Box::new(ProxyMappingConfig { value: map })),
+    })
+}
+
+// ===========================================================================
 // Hysteria2 / hy2
 //
 // Share link format:
@@ -1096,6 +1226,108 @@ fn parse_http_proxy_link(link: &str) -> Result<ProxyNode> {
 // Shared helpers
 // ===========================================================================
 
+fn base_proxy_link_map(
+    name: &str,
+    proxy_type: &str,
+    server: &str,
+    port: u16,
+) -> serde_yaml::Mapping {
+    let mut map = serde_yaml::Mapping::new();
+    insert_yaml_str(&mut map, "name", name);
+    insert_yaml_str(&mut map, "type", proxy_type);
+    insert_yaml_str(&mut map, "server", server);
+    insert_yaml_number(&mut map, "port", port as u64);
+    map
+}
+
+fn insert_yaml_str(map: &mut serde_yaml::Mapping, key: &str, value: &str) {
+    map.insert(
+        serde_yaml::Value::String(key.into()),
+        serde_yaml::Value::String(value.to_string()),
+    );
+}
+
+fn insert_yaml_bool(map: &mut serde_yaml::Mapping, key: &str, value: bool) {
+    map.insert(
+        serde_yaml::Value::String(key.into()),
+        serde_yaml::Value::Bool(value),
+    );
+}
+
+fn insert_yaml_number(map: &mut serde_yaml::Mapping, key: &str, value: u64) {
+    map.insert(
+        serde_yaml::Value::String(key.into()),
+        serde_yaml::Value::Number(value.into()),
+    );
+}
+
+fn copy_query_params_to_yaml(map: &mut serde_yaml::Mapping, params: &BTreeMap<String, String>) {
+    for (key, value) in params {
+        let yaml_value = query_param_to_yaml_value(key, value);
+        map.insert(serde_yaml::Value::String(key.clone()), yaml_value);
+    }
+}
+
+fn query_param_to_yaml_value(key: &str, value: &str) -> serde_yaml::Value {
+    if matches!(
+        key,
+        "alpn" | "dns" | "network" | "stun-servers" | "allowed-ips" | "host"
+    ) && value.contains(',')
+    {
+        return serde_yaml::Value::Sequence(
+            value
+                .split(',')
+                .map(|s| serde_yaml::Value::String(s.trim().to_string()))
+                .collect(),
+        );
+    }
+    if matches!(
+        key,
+        "udp"
+            | "tfo"
+            | "mptcp"
+            | "tls"
+            | "mux"
+            | "forward"
+            | "quic"
+            | "health-check"
+            | "skip-cert-verify"
+            | "remote-dns-resolve"
+            | "disable-sni"
+            | "reduce-rtt"
+    ) {
+        return serde_yaml::Value::Bool(parse_bool_literal(value));
+    }
+    if matches!(
+        key,
+        "port"
+            | "version"
+            | "mtu"
+            | "workers"
+            | "up-speed"
+            | "down-speed"
+            | "cwnd"
+            | "max-connections"
+            | "min-streams"
+            | "max-streams"
+            | "idle-session-check-interval"
+            | "idle-session-timeout"
+            | "min-idle-session"
+    ) && let Ok(n) = value.parse::<u64>()
+    {
+        return serde_yaml::Value::Number(n.into());
+    }
+    serde_yaml::Value::String(value.to_string())
+}
+
+fn parse_bool_literal(value: &str) -> bool {
+    matches!(value, "1" | "true" | "yes" | "on")
+}
+
+fn strip_uri_path(s: &str) -> &str {
+    s.split('/').next().unwrap_or(s)
+}
+
 fn split_fragment(s: &str) -> (&str, Option<String>) {
     match s.rfind('#') {
         Some(pos) => (&s[..pos], Some(url_decode(&s[pos + 1..]))),
@@ -1130,6 +1362,30 @@ fn parse_host_port(s: &str) -> Result<(String, u16)> {
         .parse()
         .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {port_str}")))?;
     Ok((host.to_string(), port))
+}
+
+fn parse_host_port_default(s: &str, default_port: u16) -> Result<(String, u16)> {
+    if s.starts_with('[')
+        && let Some(bracket_end) = s.find(']')
+    {
+        let host = &s[1..bracket_end];
+        let port_str = &s[bracket_end + 1..];
+        if let Some(port_str) = port_str.strip_prefix(':') {
+            let port: u16 = port_str
+                .parse()
+                .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {port_str}")))?;
+            return Ok((host.to_string(), port));
+        }
+        return Ok((host.to_string(), default_port));
+    }
+    if let Some((host, port_str)) = s.rsplit_once(':') {
+        let port: u16 = port_str
+            .parse()
+            .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {port_str}")))?;
+        Ok((host.to_string(), port))
+    } else {
+        Ok((s.to_string(), default_port))
+    }
 }
 
 fn decode_base64_flexible(input: &str) -> std::result::Result<String, String> {

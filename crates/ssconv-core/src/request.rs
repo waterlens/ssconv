@@ -50,6 +50,7 @@ pub struct ConversionRequest {
 #[serde(rename_all = "lowercase")]
 pub enum OutputTarget {
     #[default]
+    #[serde(alias = "mihomo")]
     Clash,
 }
 

@@ -31,8 +31,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,san
 h2{font-size:1rem;font-weight:600;margin:0 0 10px}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px;box-shadow:var(--shadow)}
 label{display:block;font-size:.78rem;color:var(--text2);margin-bottom:3px;font-weight:500}
-input[type="text"],input[type="url"],select{width:100%;padding:7px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.84rem;font-family:inherit;outline:none}
-input:focus,select:focus{border-color:var(--accent)}
+input[type="text"],input[type="url"],textarea,select{width:100%;padding:7px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.84rem;font-family:inherit;outline:none}
+textarea{min-height:72px;resize:vertical;line-height:1.4}
+input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 .fr{margin-bottom:10px} .fri{display:flex;gap:10px;margin-bottom:10px} .fri>*{flex:1}
 .cfg{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 @media(max-width:700px){.cfg{grid-template-columns:1fr}}
@@ -145,7 +146,7 @@ input:focus,select:focus{border-color:var(--accent)}
   <div class="cfg">
     <div class="panel">
       <h2>Configuration</h2>
-      <div class="fr"><label>Subscription URL(s) <span style="color:var(--text2)">(pipe-separated)</span></label><input type="url" id="subUrl" placeholder="https://example.com/your-subscription-url"></div>
+      <div class="fr"><label>Subscription Source(s) <span style="color:var(--text2)">(pipe or newline separated)</span></label><textarea id="subUrl" placeholder="https://example.com/your-subscription-url&#10;hysteria2://host:443/?password=secret"></textarea></div>
       <div class="fri">
         <div><label>Source Family</label><select id="sourceFamily"><option value="Clash">Clash (YAML)</option><option value="Surge">Surge (.list)</option><option value="Loon">Loon (.list)</option><option value="QuantumultX">QuantumultX (.list)</option><option value="Shadowrocket">Shadowrocket (.list)</option><option value="AdGuard">AdGuard (.txt, inline only)</option></select></div>
         <div><label>Final Policy</label><select id="finalPolicy"><option value="Proxy">Proxy</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select></div>
@@ -158,7 +159,7 @@ input:focus,select:focus{border-color:var(--accent)}
     </div>
     <div class="panel">
       <h2>Generated Output</h2>
-      <div id="out"><p class="empty">Select rule sets and enter a subscription URL to generate output.</p></div>
+      <div id="out"><p class="empty">Select rule sets and enter subscription sources to generate output.</p></div>
     </div>
   </div>
 </div>
@@ -494,15 +495,20 @@ function updateNote(){
 }
 
 // Output
+function splitSubs(value){
+  return value.split(/\r?\n|\|/).map(s=>s.trim()).filter(Boolean);
+}
+
 function opts(){
   const prefix=$('#sourceFamily').val();
-  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',subUrl:$('#subUrl').val().trim(),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
+  const subUrl=$('#subUrl').val().trim();
+  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){
   const o=opts(),p=new URLSearchParams();
   p.set('target','clash');
-  if(o.subUrl)p.set('sub',o.subUrl);
+  if(o.subs.length)p.set('sub',o.subs.join('|'));
   const parts=[];
   selected.forEach((v,name)=>{parts.push((v.preset||o.prefix+':'+name)+'>'+v.policy)});
   if(parts.length)p.set('rules',parts.join(','));
@@ -514,7 +520,7 @@ function buildSimpleUrl(){
 
 function buildReqObj(){
   const o=opts(),req={target:'clash'};
-  if(o.subUrl)req.subscriptions=o.subUrl.split('|').map(s=>s.trim()).filter(Boolean);
+  if(o.subs.length)req.subscriptions=o.subs;
   const rs=[];
   selected.forEach((v,name)=>{
     const e={source:v.preset||o.prefix+':'+name,policy:v.policy};
@@ -529,7 +535,7 @@ function buildReqObj(){
 
 function buildCli(){
   const o=opts(),parts=['ssconv convert'];
-  if(o.subUrl)o.subUrl.split('|').map(s=>s.trim()).filter(Boolean).forEach(s=>parts.push('  --sub "'+s+'"'));
+  o.subs.forEach(s=>parts.push('  --sub "'+s+'"'));
   selected.forEach((v,name)=>{parts.push('  --rule "'+(v.preset||o.prefix+':'+name)+'>'+v.policy+'"')});
   if(o.inline)parts.push('  --inline-rules');
   if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+o.finalPolicy);
@@ -551,7 +557,7 @@ async function encodeQ(req){
 async function gen(){
   persistState();
   const $o=$('#out');
-  if(!$('#subUrl').val().trim()&&!selected.size){$o.html('<p class="empty">Select rule sets and enter a subscription URL to generate output.</p>');return}
+  if(!opts().subs.length&&!selected.size){$o.html('<p class="empty">Select rule sets and enter subscription sources to generate output.</p>');return}
   const simple=buildSimpleUrl(),cli=buildCli();
   let qUrl;try{qUrl=opts().base+'/convert?q='+await encodeQ(buildReqObj())}catch{qUrl='(encoding error)'}
   $o.html(oB('Backend URL (query params)','oU')+oB('Backend URL (encoded q)','oQ')+oB('CLI Command','oC'));

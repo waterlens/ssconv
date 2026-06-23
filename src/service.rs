@@ -1,5 +1,6 @@
 use crate::cache::FileCache;
 use ssconv_core::model::RuleSetSource;
+use ssconv_core::parser;
 use ssconv_core::pipeline::PipelineInput;
 use ssconv_core::request::ConversionRequest;
 use ssconv_core::rule;
@@ -108,6 +109,10 @@ impl ConversionService {
         let mut contents = Vec::with_capacity(urls.len());
         let mut merged = UpstreamHeaders::default();
         for url in urls {
+            if parser::parse_proxy_link(url).is_ok() {
+                contents.push(url.to_string());
+                continue;
+            }
             let (content, headers) = self.fetch_subscription(url).await?;
             merged.merge_first_wins(&headers);
             contents.push(content);
@@ -278,5 +283,43 @@ fn extract_upstream_headers(resp: &reqwest::Response) -> UpstreamHeaders {
         profile_update_interval: get("profile-update-interval"),
         subscription_userinfo: get("subscription-userinfo"),
         profile_web_page_url: get("profile-web-page-url"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::DEFAULT_MAX_CACHE_BYTES;
+    use std::time::Duration;
+
+    fn test_service() -> (ConversionService, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = FileCache::new(
+            tmp.path().to_path_buf(),
+            Duration::from_secs(3600),
+            DEFAULT_MAX_CACHE_BYTES,
+        )
+        .unwrap();
+        (
+            ConversionService::new(reqwest::Client::new(), Arc::new(cache)),
+            tmp,
+        )
+    }
+
+    #[tokio::test]
+    async fn fetch_subscriptions_uses_raw_proxy_links_as_content() {
+        let (service, _tmp) = test_service();
+        let raw = "hysteria2://hy2.example.com:20000-50000/?hop-interval=30&password=secret";
+
+        let (contents, headers) = service
+            .fetch_subscriptions(&[raw.to_string()])
+            .await
+            .unwrap();
+
+        assert_eq!(contents, vec![raw.to_string()]);
+        assert!(headers.content_disposition.is_none());
+        assert!(headers.profile_update_interval.is_none());
+        assert!(headers.subscription_userinfo.is_none());
+        assert!(headers.profile_web_page_url.is_none());
     }
 }

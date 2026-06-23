@@ -133,7 +133,7 @@ GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy,geoip:cn>DIRE
 | Parameter | Description | Example |
 |-----------|-------------|---------|
 | `target`  | Output format (default: `clash`) | `clash`, `mihomo` |
-| `sub`     | Subscription URLs, pipe-separated | `https://a.com/sub\|https://b.com/sub` |
+| `sub`     | Subscription sources, pipe-separated. Each source may be a remote subscription URL or a supported raw proxy link. | `https://a.com/sub\|hysteria2://host:443/?password=secret` |
 | `rules`   | Rule sources in `source>policy` format, comma-separated | `geosite:google>Proxy,geoip:cn>DIRECT` |
 | `final`   | Fallback policy (default: `DIRECT`) | `Proxy` |
 | `groups`  | Proxy groups in `name:type` format, comma-separated | `Proxy:select,Auto:url-test` |
@@ -287,7 +287,7 @@ All blackmatrix7 URLs use the jsdelivr CDN.
 | Max cache size | 128 MiB | Total on-disk rule cache |
 | Max single rule file | 3 MiB | Per fetched rule file |
 | Max subscription body | 4 MiB | Per fetched subscription |
-| Subscriptions per request | 3 | Maximum subscription URLs in one request |
+| Subscriptions per request | 3 | Maximum subscription sources in one request |
 | Rule sets per request | 100 | Maximum rule-set sources in one request |
 | Encoded `q` parameter | 64 KiB | Maximum base64url-encoded `q` string length |
 | Decompressed `q` payload | 512 KiB | Maximum inflated JSON size from `q` parameter |
@@ -451,7 +451,7 @@ wasm-pack build --target web
 | Trojan | `trojan://pass@host:port?params` | `trojan` | |
 | VLESS | `vless://uuid@host:port?params` | `vless` | TCP, WS, gRPC, H2, QUIC; TLS, Reality, ECH |
 | ShadowsocksR | `ssr://BASE64(...)` | `ssr` | |
-| Hysteria2 | `hysteria2://` or `hy2://` | `hysteria2` | obfs, ALPN, SNI |
+| Hysteria2 | `hysteria2://[auth@]host[:port]/?key=value` or `hy2://...` | `hysteria2` | Query keys are preserved; supports query password and port hopping ranges |
 | TUIC | `tuic://uuid:pass@host:port?params` | `tuic` | v5, congestion control, UDP relay mode |
 | SOCKS5 | `socks5://` or `socks://` | `socks5` | Optional auth |
 | HTTP | `http://user:pass@host:port` | `http` | TLS via `https://` scheme |

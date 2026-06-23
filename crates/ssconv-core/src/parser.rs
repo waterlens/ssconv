@@ -201,21 +201,6 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
             obfs_param: get_str("obfs-param"),
             udp: get_bool("udp"),
         })),
-        "hysteria2" => {
-            let alpn = parse_yaml_string_seq(map, "alpn");
-            Some(ProxyProtocol::Hysteria2(Hysteria2Config {
-                server,
-                port,
-                password: get_str("password")?,
-                obfs: get_str("obfs"),
-                obfs_password: get_str("obfs-password"),
-                sni: get_str("sni"),
-                alpn,
-                skip_cert_verify: get_bool("skip-cert-verify"),
-                fingerprint: get_str("fingerprint"),
-                udp: get_bool("udp"),
-            }))
-        }
         "tuic" => {
             let alpn = parse_yaml_string_seq(map, "alpn");
             Some(ProxyProtocol::Tuic(TuicConfig {
@@ -1001,6 +986,7 @@ fn parse_hysteria_link(link: &str) -> Result<ProxyNode> {
 // Share link format:
 //   hysteria2://password@host:port?sni=...&alpn=...&obfs=salamander&obfs-password=...#name
 //   hy2://password@host:port?...#name
+//   hysteria2://[password@]host[:port-or-ports]/?password=...&key=value#name
 // ===========================================================================
 
 fn parse_hysteria2_link(link: &str) -> Result<ProxyNode> {
@@ -1014,46 +1000,38 @@ fn parse_hysteria2_link(link: &str) -> Result<ProxyNode> {
 
     let (main, fragment) = split_fragment(rest);
 
-    let (userinfo, server_part) = main
-        .split_once('@')
-        .ok_or_else(|| SsconvError::InvalidProxyLink("hy2: no @".into()))?;
-
-    let password = url_decode(userinfo);
-    let (host_port, query) = split_query(server_part);
-    let (server, port) = parse_host_port(host_port)?;
-
+    let (userinfo, server_part) = if let Some((userinfo, server_part)) = main.split_once('@') {
+        (Some(url_decode(userinfo)), server_part)
+    } else {
+        (None, main)
+    };
+    let (host_part, query) = split_query(server_part);
+    let host_port = strip_uri_path(host_part);
+    let (server, port, ports) = parse_hysteria2_host_ports(host_port)?;
     let params = parse_query_params(query);
 
-    let sni = params.get("sni").cloned();
-    let alpn = params.get("alpn").map(|a| {
-        a.split(',')
-            .map(|s| s.trim().to_string())
-            .collect::<Vec<_>>()
+    let password = userinfo
+        .or_else(|| params.get("password").cloned())
+        .or_else(|| params.get("auth").cloned())
+        .ok_or_else(|| SsconvError::InvalidProxyLink("hy2: missing password".into()))?;
+
+    let name = fragment.unwrap_or_else(|| {
+        ports
+            .as_ref()
+            .map(|p| format!("{server}:{p}"))
+            .unwrap_or_else(|| format!("{server}:{port}"))
     });
-    let obfs = params.get("obfs").cloned();
-    let obfs_password = params.get("obfs-password").cloned();
-    let skip_cert_verify =
-        if params.contains_key("insecure") || params.contains_key("allowInsecure") {
-            Some(param_is_true(&params, "insecure") || param_is_true(&params, "allowInsecure"))
-        } else {
-            None
-        };
-    let fingerprint = params.get("pinSHA256").cloned();
+
+    let mut map = base_proxy_link_map(&name, "hysteria2", &server, port);
+    copy_query_params_to_yaml_dynamic(&mut map, &params);
+    if let Some(ports) = ports {
+        insert_yaml_str(&mut map, "ports", &ports);
+    }
+    insert_yaml_str(&mut map, "password", &password);
 
     Ok(ProxyNode {
-        name: fragment.unwrap_or_else(|| format!("{server}:{port}")),
-        protocol: ProxyProtocol::Hysteria2(Hysteria2Config {
-            server,
-            port,
-            password,
-            obfs,
-            obfs_password,
-            sni,
-            alpn,
-            skip_cert_verify,
-            fingerprint,
-            udp: Some(true),
-        }),
+        name,
+        protocol: ProxyProtocol::Raw { value: map },
     })
 }
 
@@ -1268,6 +1246,30 @@ fn copy_query_params_to_yaml(map: &mut serde_yaml::Mapping, params: &BTreeMap<St
     }
 }
 
+fn copy_query_params_to_yaml_dynamic(
+    map: &mut serde_yaml::Mapping,
+    params: &BTreeMap<String, String>,
+) {
+    for (key, value) in params {
+        let yaml_value = dynamic_query_param_to_yaml_value(value);
+        map.insert(serde_yaml::Value::String(key.clone()), yaml_value);
+    }
+}
+
+fn dynamic_query_param_to_yaml_value(value: &str) -> serde_yaml::Value {
+    match value {
+        "true" => return serde_yaml::Value::Bool(true),
+        "false" => return serde_yaml::Value::Bool(false),
+        _ => {}
+    }
+
+    if let Ok(n) = value.parse::<u64>() {
+        return serde_yaml::Value::Number(n.into());
+    }
+
+    serde_yaml::Value::String(value.to_string())
+}
+
 fn query_param_to_yaml_value(key: &str, value: &str) -> serde_yaml::Value {
     if matches!(
         key,
@@ -1326,6 +1328,84 @@ fn parse_bool_literal(value: &str) -> bool {
 
 fn strip_uri_path(s: &str) -> &str {
     s.split('/').next().unwrap_or(s)
+}
+
+fn parse_hysteria2_host_ports(s: &str) -> Result<(String, u16, Option<String>)> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Err(SsconvError::InvalidProxyLink("hy2: empty host".into()));
+    }
+
+    if s.starts_with('[')
+        && let Some(bracket_end) = s.find(']')
+    {
+        let host = &s[1..bracket_end];
+        let rest = &s[bracket_end + 1..];
+        if rest.is_empty() {
+            return Ok((host.to_string(), 443, None));
+        }
+        let port_spec = rest
+            .strip_prefix(':')
+            .ok_or_else(|| SsconvError::InvalidProxyLink(format!("bad host/port in: {s}")))?;
+        let (port, ports) = parse_hysteria2_port_spec(port_spec)?;
+        return Ok((host.to_string(), port, ports));
+    }
+
+    if let Some((host, port_spec)) = s.rsplit_once(':') {
+        if host.is_empty() {
+            return Err(SsconvError::InvalidProxyLink("hy2: empty host".into()));
+        }
+        let (port, ports) = parse_hysteria2_port_spec(port_spec)?;
+        return Ok((host.to_string(), port, ports));
+    }
+
+    Ok((s.to_string(), 443, None))
+}
+
+fn parse_hysteria2_port_spec(port_spec: &str) -> Result<(u16, Option<String>)> {
+    let port_spec = port_spec.trim();
+    if port_spec.is_empty() {
+        return Err(SsconvError::InvalidProxyLink("hy2: empty port".into()));
+    }
+
+    let mut first_port = None;
+    let mut uses_hopping = false;
+    for part in port_spec.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(SsconvError::InvalidProxyLink(format!(
+                "bad hy2 ports: {port_spec}"
+            )));
+        }
+        let port = if let Some((start, end)) = part.split_once('-') {
+            uses_hopping = true;
+            let start = parse_u16_port(start)?;
+            let end = parse_u16_port(end)?;
+            if start > end {
+                return Err(SsconvError::InvalidProxyLink(format!(
+                    "bad hy2 port range: {part}"
+                )));
+            }
+            start
+        } else {
+            parse_u16_port(part)?
+        };
+        first_port.get_or_insert(port);
+    }
+
+    if port_spec.contains(',') {
+        uses_hopping = true;
+    }
+
+    Ok((
+        first_port.unwrap_or(443),
+        uses_hopping.then(|| port_spec.to_string()),
+    ))
+}
+
+fn parse_u16_port(s: &str) -> Result<u16> {
+    s.parse()
+        .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {s}")))
 }
 
 fn split_fragment(s: &str) -> (&str, Option<String>) {
@@ -1782,16 +1862,17 @@ mod tests {
         let node = parse_proxy_link(link).unwrap();
         assert_eq!(node.name, "HY2-Server");
         match &node.protocol {
-            ProxyProtocol::Hysteria2(h) => {
-                assert_eq!(h.server, "hy2.example.com");
-                assert_eq!(h.port, 443);
-                assert_eq!(h.password, "mypassword");
-                assert_eq!(h.sni.as_deref(), Some("hy2.example.com"));
-                assert_eq!(h.obfs.as_deref(), Some("salamander"));
-                assert_eq!(h.obfs_password.as_deref(), Some("obfspass"));
-                assert_eq!(h.alpn.as_ref().unwrap(), &["h3"]);
+            ProxyProtocol::Raw { value } => {
+                assert_eq!(yaml_str(value, "type"), Some("hysteria2"));
+                assert_eq!(yaml_str(value, "server"), Some("hy2.example.com"));
+                assert_eq!(yaml_u64(value, "port"), Some(443));
+                assert_eq!(yaml_str(value, "password"), Some("mypassword"));
+                assert_eq!(yaml_str(value, "sni"), Some("hy2.example.com"));
+                assert_eq!(yaml_str(value, "obfs"), Some("salamander"));
+                assert_eq!(yaml_str(value, "obfs-password"), Some("obfspass"));
+                assert_eq!(yaml_str(value, "alpn"), Some("h3"));
             }
-            _ => panic!("expected hysteria2"),
+            _ => panic!("expected raw hysteria2 mapping"),
         }
     }
 
@@ -1801,11 +1882,46 @@ mod tests {
         let node = parse_proxy_link(link).unwrap();
         assert_eq!(node.name, "HY2-Short");
         match &node.protocol {
-            ProxyProtocol::Hysteria2(h) => {
-                assert_eq!(h.password, "pass");
-                assert_eq!(h.server, "server.example.com");
+            ProxyProtocol::Raw { value } => {
+                assert_eq!(yaml_str(value, "type"), Some("hysteria2"));
+                assert_eq!(yaml_str(value, "password"), Some("pass"));
+                assert_eq!(yaml_str(value, "server"), Some("server.example.com"));
             }
-            _ => panic!("expected hysteria2"),
+            _ => panic!("expected raw hysteria2 mapping"),
+        }
+    }
+
+    #[test]
+    fn test_parse_hysteria2_query_password_port_hopping_and_future_keys() {
+        let link = "hysteria2://hy2.example.com:20000-50000/?hop-interval=30&password=secret&future-key=future-value#HY2-Hop";
+        let node = parse_proxy_link(link).unwrap();
+        assert_eq!(node.name, "HY2-Hop");
+        match &node.protocol {
+            ProxyProtocol::Raw { value } => {
+                assert_eq!(yaml_str(value, "type"), Some("hysteria2"));
+                assert_eq!(yaml_str(value, "server"), Some("hy2.example.com"));
+                assert_eq!(yaml_u64(value, "port"), Some(20000));
+                assert_eq!(yaml_str(value, "ports"), Some("20000-50000"));
+                assert_eq!(yaml_u64(value, "hop-interval"), Some(30));
+                assert_eq!(yaml_str(value, "password"), Some("secret"));
+                assert_eq!(yaml_str(value, "future-key"), Some("future-value"));
+            }
+            _ => panic!("expected raw hysteria2 mapping"),
+        }
+    }
+
+    #[test]
+    fn test_parse_hysteria2_without_explicit_port_defaults_to_443() {
+        let link = "hysteria2://pass@hy2.example.com/?custom=true";
+        let node = parse_proxy_link(link).unwrap();
+        match &node.protocol {
+            ProxyProtocol::Raw { value } => {
+                assert_eq!(yaml_str(value, "server"), Some("hy2.example.com"));
+                assert_eq!(yaml_u64(value, "port"), Some(443));
+                assert_eq!(yaml_str(value, "password"), Some("pass"));
+                assert_eq!(yaml_bool(value, "custom"), Some(true));
+            }
+            _ => panic!("expected raw hysteria2 mapping"),
         }
     }
 

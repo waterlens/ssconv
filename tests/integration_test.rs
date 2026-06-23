@@ -533,8 +533,30 @@ fn test_hysteria2_yaml() {
         p.get("obfs-password").unwrap().as_str().unwrap(),
         "obfspass"
     );
-    let alpn = p.get("alpn").unwrap().as_sequence().unwrap();
-    assert_eq!(alpn[0].as_str().unwrap(), "h3");
+    assert_eq!(p.get("alpn").unwrap().as_str().unwrap(), "h3");
+}
+
+#[test]
+fn test_hysteria2_query_password_port_hopping_yaml() {
+    let link = "hysteria2://hy2.elesios.com:20000-50000/?hop-interval=30&password=SEkyvQVsSR7ozBkY3aMlwoNl&future-key=future-value#HY2-Hop";
+    let output = convert_sub(link);
+    let p = get_first_proxy(&output);
+    assert_eq!(p.get("type").unwrap().as_str().unwrap(), "hysteria2");
+    assert_eq!(
+        p.get("server").unwrap().as_str().unwrap(),
+        "hy2.elesios.com"
+    );
+    assert_eq!(p.get("port").unwrap().as_u64().unwrap(), 20000);
+    assert_eq!(p.get("ports").unwrap().as_str().unwrap(), "20000-50000");
+    assert_eq!(p.get("hop-interval").unwrap().as_u64().unwrap(), 30);
+    assert_eq!(
+        p.get("password").unwrap().as_str().unwrap(),
+        "SEkyvQVsSR7ozBkY3aMlwoNl"
+    );
+    assert_eq!(
+        p.get("future-key").unwrap().as_str().unwrap(),
+        "future-value"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -707,6 +729,7 @@ proxies:
     port: 443
     password: hypass
     sni: hy2.example.com
+    future-hy2-key: future-value
   - name: "yaml-tuic"
     type: tuic
     server: tuic.example.com
@@ -725,6 +748,10 @@ proxies:
     assert_eq!(
         proxies[1].get("type").unwrap().as_str().unwrap(),
         "hysteria2"
+    );
+    assert_eq!(
+        proxies[1].get("future-hy2-key").unwrap().as_str().unwrap(),
+        "future-value"
     );
     assert_eq!(proxies[2].get("type").unwrap().as_str().unwrap(), "tuic");
     assert_eq!(

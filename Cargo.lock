@@ -1256,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "ssconv"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "axum",
  "base64",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "ssconv-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64",
  "data-encoding",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "ssconv-wasm"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde-wasm-bindgen",

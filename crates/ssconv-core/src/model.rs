@@ -615,6 +615,13 @@ pub struct ClashOptions {
     pub mixed_port: u16,
     #[serde(default)]
     pub allow_lan: bool,
+    /// Prefer precompiled MRS files for compatible remote rule providers.
+    ///
+    /// Currently this upgrades MetaCubeX geosite/geoip/asn presets. Provider
+    /// families that do not publish MRS files keep their normal YAML/text
+    /// format.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mrs_rule_providers: bool,
     #[serde(default = "default_log_level")]
     pub log_level: String,
     #[serde(default = "default_external_controller")]
@@ -669,6 +676,7 @@ impl Default for ClashOptions {
         Self {
             mixed_port: default_mixed_port(),
             allow_lan: false,
+            mrs_rule_providers: false,
             log_level: default_log_level(),
             external_controller: default_external_controller(),
             dns: None,

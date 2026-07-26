@@ -7,6 +7,7 @@ A lightweight rule-set explorer and request builder for the ssconv backend.
 - Browse available rule sets with search and category filtering
 - Highlighted major groups (China, GlobalMedia, Apple, Google, OpenAI, etc.)
 - Compose conversion requests visually
+- Choose standard provider, low-memory MRS provider, or inline rule mode
 - Generate:
   - Backend URL with encoded `q` parameter
   - CLI command example
@@ -67,8 +68,12 @@ The frontend generates requests matching the backend `ConversionRequest` schema:
     {"source": "AdGuard:Advertising", "policy": "REJECT", "inline": true}
   ],
   "final_policy": "Proxy",
-  "clash_options": {"icon_style": "color"}
+  "clash_options": {"mrs_rule_providers": true}
 }
 ```
+
+MRS provider mode upgrades compatible MetaRules `geosite:`, `geoip:`, and
+`asn:` presets to precompiled `.mrs` files. Classical providers remain in
+their normal YAML/text format.
 
 The `q` parameter encoding is: `BASE64URL(DEFLATE_RAW(JSON))`.

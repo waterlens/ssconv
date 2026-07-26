@@ -152,7 +152,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
         <div><label>Final Policy</label><select id="finalPolicy"><option value="Proxy">Proxy</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select></div>
       </div>
       <div class="fr">
-        <label>Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="inline">Inline</option></select>
+        <label>Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="mrs">MRS Provider (low memory)</option><option value="inline">Inline</option></select>
       </div>
       <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694"></div>
       <div class="fnote" id="familyNote"></div>
@@ -491,6 +491,7 @@ function renderSel(checkedRows){
 function updateNote(){
   const f=$('#sourceFamily').val();
   if(f==='AdGuard'){$('#familyNote').html('<span class="ft w">AdGuard</span> .txt requires inline mode. Forced to inline.');$('#mode').val('inline')}
+  else if($('#mode').val()==='mrs'){$('#familyNote').html('<span class="ft ok">MRS</span> is used for MetaRules geosite/geoip/asn presets. Classical providers keep their normal YAML/text format.')}
   else{const ext=f==='Clash'?'.yaml':'.list';$('#familyNote').html('Rules use <span class="ft ok">'+esc(f)+':Name</span> shorthand ('+ext+'). Preset rules keep their own source.')}
 }
 
@@ -502,7 +503,8 @@ function splitSubs(value){
 function opts(){
   const prefix=$('#sourceFamily').val();
   const subUrl=$('#subUrl').val().trim();
-  return{prefix,inline:prefix==='AdGuard'||$('#mode').val()==='inline',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
+  const mode=$('#mode').val();
+  return{prefix,mode,inline:prefix==='AdGuard'||mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){
@@ -514,6 +516,7 @@ function buildSimpleUrl(){
   if(parts.length)p.set('rules',parts.join(','));
   if(o.finalPolicy!=='DIRECT')p.set('final',o.finalPolicy);
   if(o.inline)p.set('inline','true');
+  if(o.mrs)p.set('mrs','true');
 
   return o.base+'/convert?'+p.toString();
 }
@@ -529,6 +532,7 @@ function buildReqObj(){
   });
   if(rs.length)req.rule_sets=rs;
   if(o.finalPolicy!=='DIRECT')req.final_policy=o.finalPolicy;
+  if(o.mrs)req.clash_options={mrs_rule_providers:true};
 
   return req;
 }
@@ -538,6 +542,7 @@ function buildCli(){
   o.subs.forEach(s=>parts.push('  --sub "'+s+'"'));
   selected.forEach((v,name)=>{parts.push('  --rule "'+(v.preset||o.prefix+':'+name)+'>'+v.policy+'"')});
   if(o.inline)parts.push('  --inline-rules');
+  if(o.mrs)parts.push('  --mrs-rules');
   if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+o.finalPolicy);
 
   return parts.join(' \\\n');
@@ -588,7 +593,8 @@ $(document).on('click','.btn-copy',function(){
 function bindEvents(){
   $('#search').on('input',render);
   $('#sourceFamily').on('change',()=>{updateNote();renderSel();gen()});
-  $('#subUrl,#finalPolicy,#mode,#backendUrl').on('change input',gen);
+  $('#mode').on('change',()=>{updateNote();gen()});
+  $('#subUrl,#finalPolicy,#backendUrl').on('change input',gen);
   $('#chkAll').on('click',selCheckAll);
   $('#chkNone').on('click',selCheckNone);
   $('#chkInvert').on('click',selCheckInvert);

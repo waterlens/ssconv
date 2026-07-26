@@ -163,8 +163,10 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
 
     for rs in &rewritten_rule_sets {
         rule::validate_rule_source(rs)?;
-        let (url, behavior) = rule::resolve_rule_source(rs);
-        let format = rule::rule_format(&rs.source);
+        // Inline rules still need their text/YAML source fetched by ssconv.
+        // MRS is only used for remote providers that Mihomo loads itself.
+        let prefer_mrs = opts.mrs_rule_providers && !rs.inline;
+        let (url, behavior, format) = rule::resolve_rule_provider_source(rs, prefer_mrs);
         let provider_name = rule::rule_provider_name(&rs.source);
 
         let mut provider = Mapping::new();

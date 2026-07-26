@@ -73,6 +73,15 @@ ssconv convert \
   --rule "geoip:cn>DIRECT" \
   --final-policy Proxy
 
+# With low-memory MRS providers where available
+ssconv convert \
+  --sub "https://example.com/sub" \
+  --rule "geosite:cn>DIRECT" \
+  --rule "geoip:cn>DIRECT" \
+  --rule "Clash:OpenAI>Proxy" \
+  --mrs-rules \
+  --final-policy Proxy
+
 # With inline rules (fetches and embeds rules into the output)
 ssconv convert \
   --sub "https://example.com/sub" \
@@ -138,6 +147,7 @@ GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy,geoip:cn>DIRE
 | `final`   | Fallback policy (default: `DIRECT`) | `Proxy` |
 | `groups`  | Proxy groups in `name:type` format, comma-separated | `Proxy:select,Auto:url-test` |
 | `inline`  | Inline rules instead of rule-providers (`true`/`false`) | `true` |
+| `mrs`     | Prefer MRS for compatible rule-providers (`true`/`false`) | `true` |
 | `port`    | Clash mixed-port | `7891` |
 
 #### Full Mode (compressed JSON)
@@ -170,6 +180,7 @@ The `q` parameter contains `BASE64URL(DEFLATE(JSON))` where the JSON is a
   "clash_options": {
     "mixed_port": 7890,
     "allow_lan": false,
+    "mrs_rule_providers": true,
     "log_level": "info",
     "external_controller": "127.0.0.1:9090"
   }
@@ -230,7 +241,7 @@ https://example.com/custom/openai.yaml
 |--------|-----------|-----------------|
 | `geosite:<name>` | `.../meta/geo/geosite/<name>.yaml` | domain |
 | `geoip:<name>` | `.../meta/geo/geoip/<name>.yaml` | ipcidr |
-| `asn:<name>` | `.../meta/geo/asn/<name>.yaml` | ipcidr |
+| `asn:<name>` | `.../meta/asn/AS<name>.list` | ipcidr |
 
 **C. blackmatrix7/ios_rule_script shorthand**
 
@@ -251,13 +262,21 @@ All blackmatrix7 URLs use the jsdelivr CDN.
   `rule-providers`. The Clash client fetches them at runtime. The converter
   is stateless for rule handling in this mode.
 
+- **MRS provider mode** (`--mrs-rules`, `mrs=true`, or
+  `"mrs_rule_providers": true`): MetaRules `geosite:`, `geoip:`, and `asn:`
+  presets use precompiled `.mrs` providers. Classical providers remain in
+  their normal YAML/text format. This reduces Mihomo's provider parsing and
+  startup-memory overhead, which is especially useful for constrained clients.
+
 - **Inline mode** (`--inline-rules` or `"inline": true`): Rule-set content is
   fetched and embedded as `type: inline` providers with `payload:` fields.
-  Required for AdGuard sources.
+  Required for AdGuard sources. CLI/simple-query inline and MRS modes are
+  mutually exclusive.
 
 ### Source Format Handling
 
-- **Clash YAML**: Best fit for rule-provider mode. Used directly.
+- **MetaRules**: YAML in standard provider mode; MRS in MRS provider mode.
+- **Clash YAML**: Best fit for standard provider mode. Used directly.
 - **Surge / Loon / QuantumultX / Shadowrocket .list**: Classical text rules.
   Safe for both provider and inline mode.
 - **AdGuard .txt**: Domain-blocking patterns (`||domain^`) are converted to

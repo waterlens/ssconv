@@ -1,8 +1,10 @@
 use crate::error::{Result, SsconvError};
 use crate::model::*;
 
-/// Well-known preset base URL for meta-rules-dat
-const META_RULES_BASE: &str =
+/// Well-known preset base URLs for meta-rules-dat.
+const META_RULES_REPO_BASE: &str =
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta";
+const META_RULES_GEO_BASE: &str =
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo";
 
 /// Base URL template for blackmatrix7/ios_rule_script rules (via jsdelivr CDN).
@@ -16,7 +18,7 @@ const BLACKMATRIX7_BASE: &str =
 /// Identifies the upstream source family for format-aware handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceFamily {
-    /// meta-rules-dat geosite/geoip/asn YAML — safe for provider mode
+    /// meta-rules-dat geosite/geoip YAML and ASN text/MRS
     MetaRules,
     /// blackmatrix7 Clash YAML — safe for provider mode
     Clash,
@@ -72,7 +74,7 @@ pub fn source_family(source: &str) -> SourceFamily {
 /// Supported forms:
 /// - `geosite:<name>` → meta-rules-dat domain YAML
 /// - `geoip:<name>` → meta-rules-dat ipcidr YAML
-/// - `asn:<name>` → meta-rules-dat ipcidr YAML
+/// - `asn:<name>` → meta-rules-dat ipcidr text list
 /// - `Clash:<Name>` → blackmatrix7 Clash YAML (classical)
 /// - `Surge:<Name>` → blackmatrix7 Surge .list (classical)
 /// - `AdGuard:<Name>` → blackmatrix7 AdGuard .txt (domain, inline-only)
@@ -84,17 +86,23 @@ pub fn source_family(source: &str) -> SourceFamily {
 pub fn expand_preset(source: &str) -> Option<(String, RuleBehavior)> {
     if let Some(name) = source.strip_prefix("geosite:") {
         Some((
-            format!("{META_RULES_BASE}/geosite/{name}.yaml"),
+            format!("{META_RULES_GEO_BASE}/geosite/{name}.yaml"),
             RuleBehavior::Domain,
         ))
     } else if let Some(name) = source.strip_prefix("geoip:") {
         Some((
-            format!("{META_RULES_BASE}/geoip/{name}.yaml"),
+            format!("{META_RULES_GEO_BASE}/geoip/{name}.yaml"),
             RuleBehavior::IpCidr,
         ))
     } else if let Some(name) = source.strip_prefix("asn:") {
+        let name = name.to_ascii_uppercase();
+        let name = if name.starts_with("AS") {
+            name
+        } else {
+            format!("AS{name}")
+        };
         Some((
-            format!("{META_RULES_BASE}/asn/{name}.yaml"),
+            format!("{META_RULES_REPO_BASE}/asn/{name}.list"),
             RuleBehavior::IpCidr,
         ))
     } else if let Some(name) = source.strip_prefix("Clash:") {
@@ -144,6 +152,32 @@ pub fn resolve_rule_source(src: &RuleSetSource) -> (String, RuleBehavior) {
     }
 }
 
+/// Resolve a remote rule provider's URL, behavior, and Mihomo format.
+///
+/// In MRS provider mode, MetaCubeX presets are upgraded from their YAML
+/// endpoint to the corresponding precompiled `.mrs` endpoint. Other source
+/// families retain their normal format because MRS does not support classical
+/// providers and arbitrary URLs do not necessarily have an MRS counterpart.
+pub fn resolve_rule_provider_source(
+    src: &RuleSetSource,
+    prefer_mrs: bool,
+) -> (String, RuleBehavior, &'static str) {
+    let (url, behavior) = resolve_rule_source(src);
+
+    if prefer_mrs
+        && matches!(source_family(&src.source), SourceFamily::MetaRules)
+        && !matches!(behavior, RuleBehavior::Classical)
+        && let Some(base) = url
+            .strip_suffix(".yaml")
+            .or_else(|| url.strip_suffix(".list"))
+    {
+        return (format!("{base}.mrs"), behavior, "mrs");
+    }
+
+    let format = rule_format(&src.source);
+    (url, behavior, format)
+}
+
 /// Validate that a rule-set source is compatible with its mode.
 /// AdGuard sources require inline mode (their .txt format is converted to
 /// domain rules and embedded as `type: inline` payload).
@@ -161,16 +195,21 @@ pub fn validate_rule_source(src: &RuleSetSource) -> Result<()> {
 
 /// Determine the Mihomo rule-provider `format` field for a source.
 /// - `.yaml` / `.yml` files → "yaml"
+/// - `.mrs` files → "mrs"
 /// - `.list` / `.txt` and other files → "text"
 pub fn rule_format(source: &str) -> &'static str {
     let family = source_family(source);
     match family {
-        SourceFamily::Clash | SourceFamily::MetaRules => "yaml",
+        SourceFamily::Clash => "yaml",
+        SourceFamily::MetaRules if source.starts_with("asn:") => "text",
+        SourceFamily::MetaRules => "yaml",
         SourceFamily::RawUrl => {
             // Infer from URL extension
             let lower = source.to_lowercase();
             if lower.ends_with(".yaml") || lower.ends_with(".yml") {
                 "yaml"
+            } else if lower.ends_with(".mrs") {
+                "mrs"
             } else {
                 "text"
             }
@@ -491,7 +530,7 @@ mod tests {
     #[test]
     fn test_expand_asn_preset() {
         let (url, behavior) = expand_preset("asn:13335").unwrap();
-        assert!(url.contains("/asn/13335.yaml"));
+        assert!(url.ends_with("/asn/AS13335.list"));
         assert_eq!(behavior, RuleBehavior::IpCidr);
     }
 
@@ -650,10 +689,61 @@ mod tests {
     }
 
     #[test]
+    fn test_rule_format_raw_mrs_url() {
+        assert_eq!(rule_format("https://example.com/foo.mrs"), "mrs");
+    }
+
+    #[test]
     fn test_rule_format_shorthand() {
         assert_eq!(rule_format("Clash:Apple"), "yaml");
         assert_eq!(rule_format("Surge:Apple"), "text");
         assert_eq!(rule_format("geosite:cn"), "yaml");
+        assert_eq!(rule_format("asn:13335"), "text");
+    }
+
+    #[test]
+    fn test_mrs_provider_resolution_for_meta_rules() {
+        let src = RuleSetSource {
+            source: "geosite:cn".into(),
+            policy: "DIRECT".into(),
+            behavior: RuleBehavior::Domain,
+            inline: false,
+        };
+
+        let (url, behavior, format) = resolve_rule_provider_source(&src, true);
+        assert!(url.ends_with("/geosite/cn.mrs"));
+        assert_eq!(behavior, RuleBehavior::Domain);
+        assert_eq!(format, "mrs");
+    }
+
+    #[test]
+    fn test_mrs_provider_resolution_for_asn() {
+        let src = RuleSetSource {
+            source: "asn:13335".into(),
+            policy: "Proxy".into(),
+            behavior: RuleBehavior::IpCidr,
+            inline: false,
+        };
+
+        let (url, behavior, format) = resolve_rule_provider_source(&src, true);
+        assert!(url.ends_with("/asn/AS13335.mrs"));
+        assert_eq!(behavior, RuleBehavior::IpCidr);
+        assert_eq!(format, "mrs");
+    }
+
+    #[test]
+    fn test_mrs_provider_mode_keeps_classical_provider_format() {
+        let src = RuleSetSource {
+            source: "Clash:Apple".into(),
+            policy: "Proxy".into(),
+            behavior: RuleBehavior::Classical,
+            inline: false,
+        };
+
+        let (url, behavior, format) = resolve_rule_provider_source(&src, true);
+        assert!(url.ends_with("/Clash/Apple/Apple.yaml"));
+        assert_eq!(behavior, RuleBehavior::Classical);
+        assert_eq!(format, "yaml");
     }
 
     #[test]

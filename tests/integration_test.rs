@@ -194,6 +194,91 @@ fn test_rule_providers_mode() {
 }
 
 #[test]
+fn test_mrs_rule_provider_mode_with_classical_fallback() {
+    let request = ConversionRequest {
+        target: OutputTarget::Clash,
+        subscriptions: vec!["https://example.com/sub".into()],
+        proxy_groups: vec![ProxyGroupConfig {
+            name: "Proxy".into(),
+            group_type: ProxyGroupType::Select,
+            filter: None,
+            extra_proxies: vec!["DIRECT".into()],
+            url: None,
+            interval: None,
+            tolerance: None,
+            policy_only: false,
+        }],
+        rule_sets: vec![
+            RuleSetSource {
+                source: "geosite:cn".into(),
+                policy: "DIRECT".into(),
+                behavior: RuleBehavior::Domain,
+                inline: false,
+            },
+            RuleSetSource {
+                source: "geoip:cn".into(),
+                policy: "DIRECT".into(),
+                behavior: RuleBehavior::IpCidr,
+                inline: false,
+            },
+            RuleSetSource {
+                source: "Clash:Apple".into(),
+                policy: "Proxy".into(),
+                behavior: RuleBehavior::Classical,
+                inline: false,
+            },
+        ],
+        final_policy: "Proxy".into(),
+        clash_options: ClashOptions {
+            mrs_rule_providers: true,
+            ..Default::default()
+        },
+    };
+
+    let input = PipelineInput {
+        request,
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    };
+
+    let output = convert(input).unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let providers = yaml.get("rule-providers").unwrap();
+
+    for name in ["geosite-cn", "geoip-cn"] {
+        let provider = providers.get(name).unwrap();
+        assert_eq!(provider.get("format").unwrap().as_str(), Some("mrs"));
+        assert!(
+            provider
+                .get("url")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .ends_with(".mrs")
+        );
+        assert!(
+            provider
+                .get("path")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .ends_with(".mrs")
+        );
+    }
+
+    let classical = providers.get("Clash-Apple").unwrap();
+    assert_eq!(classical.get("format").unwrap().as_str(), Some("yaml"));
+    assert!(
+        classical
+            .get("url")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .ends_with(".yaml")
+    );
+}
+
+#[test]
 fn test_request_url_encoding_roundtrip() {
     let request = ConversionRequest {
         target: OutputTarget::Clash,

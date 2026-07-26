@@ -195,6 +195,22 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
             .collect();
     }
 
+    let inline_rules = params
+        .get("inline")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
+    let mrs_rule_providers = params
+        .get("mrs")
+        .or_else(|| params.get("mrs_rule_providers"))
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
+    if inline_rules && mrs_rule_providers {
+        return Err(SsconvError::InvalidRequest(
+            "inline and MRS provider modes are mutually exclusive".into(),
+        ));
+    }
+    req.clash_options.mrs_rule_providers = mrs_rule_providers;
+
     // Rules: comma-separated, format "source>policy" or "source" (uses default policy)
     if let Some(rules) = params.get("rules") {
         req.rule_sets = rules
@@ -214,16 +230,11 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
                 } else {
                     RuleBehavior::Classical
                 };
-                // Check inline flag
-                let inline = params
-                    .get("inline")
-                    .map(|v| v == "true" || v == "1")
-                    .unwrap_or(false);
                 RuleSetSource {
                     source,
                     policy,
                     behavior,
-                    inline,
+                    inline: inline_rules,
                 }
             })
             .collect();
@@ -306,13 +317,17 @@ mod tests {
                 inline: false,
             }],
             final_policy: "Proxy".into(),
-            clash_options: ClashOptions::default(),
+            clash_options: ClashOptions {
+                mrs_rule_providers: true,
+                ..Default::default()
+            },
         };
         let encoded = encode_request(&req).unwrap();
         let decoded = decode_request(&encoded).unwrap();
         assert_eq!(decoded.subscriptions, req.subscriptions);
         assert_eq!(decoded.rule_sets.len(), 1);
         assert_eq!(decoded.rule_sets[0].source, "geosite:google");
+        assert!(decoded.clash_options.mrs_rule_providers);
     }
 
     #[test]
@@ -334,5 +349,27 @@ mod tests {
         assert_eq!(req.rule_sets[1].source, "geoip:cn");
         assert_eq!(req.rule_sets[1].policy, "DIRECT");
         assert_eq!(req.final_policy, "Proxy");
+    }
+
+    #[test]
+    fn test_parse_mrs_provider_query() {
+        let mut params = BTreeMap::new();
+        params.insert("rules".into(), "geosite:cn>DIRECT".into());
+        params.insert("mrs".into(), "true".into());
+
+        let req = parse_from_query(&params).unwrap();
+        assert!(req.clash_options.mrs_rule_providers);
+        assert!(!req.rule_sets[0].inline);
+    }
+
+    #[test]
+    fn test_simple_query_rejects_inline_and_mrs_together() {
+        let mut params = BTreeMap::new();
+        params.insert("rules".into(), "geosite:cn>DIRECT".into());
+        params.insert("inline".into(), "true".into());
+        params.insert("mrs".into(), "true".into());
+
+        let err = parse_from_query(&params).unwrap_err().to_string();
+        assert!(err.contains("mutually exclusive"));
     }
 }

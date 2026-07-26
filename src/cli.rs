@@ -43,6 +43,10 @@ pub enum Commands {
         #[arg(long)]
         inline_rules: bool,
 
+        /// Prefer precompiled MRS for compatible rule-providers
+        #[arg(long, alias = "mrs-rule-providers", conflicts_with = "inline_rules")]
+        mrs_rules: bool,
+
         /// Proxy groups in "name:type" format (can be specified multiple times)
         /// Examples: "Proxy:select", "Auto:url-test"
         #[arg(short, long)]
@@ -122,6 +126,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             rule,
             final_policy,
             inline_rules,
+            mrs_rules,
             group,
             port,
             output,
@@ -246,6 +251,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 final_policy,
                 clash_options: ClashOptions {
                     mixed_port: port,
+                    mrs_rule_providers: mrs_rules,
                     ..Default::default()
                 },
             };

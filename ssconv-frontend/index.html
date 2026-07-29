@@ -151,8 +151,9 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
         <div><label>Source Family</label><select id="sourceFamily"><option value="Clash">Clash (YAML)</option><option value="Surge">Surge (.list)</option><option value="Loon">Loon (.list)</option><option value="QuantumultX">QuantumultX (.list)</option><option value="Shadowrocket">Shadowrocket (.list)</option><option value="AdGuard">AdGuard (.txt, inline only)</option></select></div>
         <div><label>Final Policy</label><select id="finalPolicy"><option value="Proxy">Proxy</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select></div>
       </div>
-      <div class="fr">
-        <label>Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="mrs">MRS Provider (low memory)</option><option value="inline">Inline</option></select>
+      <div class="fri">
+        <div><label>Rule Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="mrs">MRS Provider (low memory)</option><option value="inline">Inline</option></select></div>
+        <div><label>DNS Mode</label><select id="dnsMode"><option value="fake-ip">fake-ip</option><option value="redir-host">redir-host</option></select></div>
       </div>
       <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694"></div>
       <div class="fnote" id="familyNote"></div>
@@ -216,6 +217,7 @@ function persistState(){
     sourceFamily:$('#sourceFamily').val(),
     finalPolicy:$('#finalPolicy').val(),
     mode:$('#mode').val(),
+    dnsMode:$('#dnsMode').val(),
     backendUrl:$('#backendUrl').val(),
     subUrl:$('#subUrl').val(),
     selected:Array.from(selected.entries())
@@ -233,6 +235,7 @@ function restoreState(){
     if(typeof s.sourceFamily==='string')$('#sourceFamily').val(s.sourceFamily);
     if(typeof s.finalPolicy==='string')$('#finalPolicy').val(s.finalPolicy);
     if(typeof s.mode==='string')$('#mode').val(s.mode);
+    if(typeof s.dnsMode==='string')$('#dnsMode').val(s.dnsMode);
     if(typeof s.backendUrl==='string')$('#backendUrl').val(s.backendUrl);
     if(typeof s.subUrl==='string')$('#subUrl').val(s.subUrl);
     if(Array.isArray(s.selected)){
@@ -504,7 +507,7 @@ function opts(){
   const prefix=$('#sourceFamily').val();
   const subUrl=$('#subUrl').val().trim();
   const mode=$('#mode').val();
-  return{prefix,mode,inline:prefix==='AdGuard'||mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
+  return{prefix,mode,dnsMode:$('#dnsMode').val(),inline:prefix==='AdGuard'||mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){
@@ -517,6 +520,7 @@ function buildSimpleUrl(){
   if(o.finalPolicy!=='DIRECT')p.set('final',o.finalPolicy);
   if(o.inline)p.set('inline','true');
   if(o.mrs)p.set('mrs','true');
+  p.set('dns',o.dnsMode);
 
   return o.base+'/convert?'+p.toString();
 }
@@ -532,7 +536,8 @@ function buildReqObj(){
   });
   if(rs.length)req.rule_sets=rs;
   if(o.finalPolicy!=='DIRECT')req.final_policy=o.finalPolicy;
-  if(o.mrs)req.clash_options={mrs_rule_providers:true};
+  req.clash_options={dns:{enhanced_mode:o.dnsMode}};
+  if(o.mrs)req.clash_options.mrs_rule_providers=true;
 
   return req;
 }
@@ -543,6 +548,7 @@ function buildCli(){
   selected.forEach((v,name)=>{parts.push('  --rule "'+(v.preset||o.prefix+':'+name)+'>'+v.policy+'"')});
   if(o.inline)parts.push('  --inline-rules');
   if(o.mrs)parts.push('  --mrs-rules');
+  parts.push('  --dns-mode '+o.dnsMode);
   if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+o.finalPolicy);
 
   return parts.join(' \\\n');
@@ -594,6 +600,7 @@ function bindEvents(){
   $('#search').on('input',render);
   $('#sourceFamily').on('change',()=>{updateNote();renderSel();gen()});
   $('#mode').on('change',()=>{updateNote();gen()});
+  $('#dnsMode').on('change',gen);
   $('#subUrl,#finalPolicy,#backendUrl').on('change input',gen);
   $('#chkAll').on('click',selCheckAll);
   $('#chkNone').on('click',selCheckNone);

@@ -211,6 +211,15 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
     }
     req.clash_options.mrs_rule_providers = mrs_rule_providers;
 
+    if let Some(mode) = params.get("dns").or_else(|| params.get("dns_mode")) {
+        let enhanced_mode = mode
+            .parse::<DnsMode>()
+            .map_err(SsconvError::InvalidRequest)?;
+        let mut dns = req.clash_options.dns.take().unwrap_or_default();
+        dns.enhanced_mode = enhanced_mode;
+        req.clash_options.dns = Some(dns);
+    }
+
     // Rules: comma-separated, format "source>policy" or "source" (uses default policy)
     if let Some(rules) = params.get("rules") {
         req.rule_sets = rules
@@ -349,6 +358,31 @@ mod tests {
         assert_eq!(req.rule_sets[1].source, "geoip:cn");
         assert_eq!(req.rule_sets[1].policy, "DIRECT");
         assert_eq!(req.final_policy, "Proxy");
+        assert_eq!(
+            req.clash_options.dns.as_ref().map(|dns| dns.enhanced_mode),
+            None
+        );
+    }
+
+    #[test]
+    fn test_parse_dns_mode_query() {
+        let mut params = BTreeMap::new();
+        params.insert("dns".into(), "redir-host".into());
+
+        let req = parse_from_query(&params).unwrap();
+        assert_eq!(
+            req.clash_options.dns.unwrap().enhanced_mode,
+            DnsMode::RedirHost
+        );
+    }
+
+    #[test]
+    fn test_parse_dns_mode_query_rejects_unknown_value() {
+        let mut params = BTreeMap::new();
+        params.insert("dns".into(), "system".into());
+
+        let err = parse_from_query(&params).unwrap_err().to_string();
+        assert!(err.contains("expected fake-ip or redir-host"));
     }
 
     #[test]

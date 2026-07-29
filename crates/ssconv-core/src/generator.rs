@@ -4,6 +4,15 @@ use crate::pipeline::PipelineOutput;
 use crate::rule;
 use serde_yaml::{Mapping, Value};
 
+const LOCAL_REAL_IP_DNS_RULES: &[&str] = &[
+    "DOMAIN,localhost,real-ip",
+    "DOMAIN-SUFFIX,localhost,real-ip",
+    "DOMAIN-SUFFIX,localdomain,real-ip",
+    "DOMAIN-SUFFIX,local,real-ip",
+    "DOMAIN-SUFFIX,lan,real-ip",
+    "DOMAIN-SUFFIX,home.arpa,real-ip",
+];
+
 /// Generate a complete Clash / Mihomo YAML config from pipeline output.
 pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     let mut config = Mapping::new();
@@ -69,24 +78,24 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         insert_str_val(&mut dns_map, "listen", &dns.listen);
         insert_bool(&mut dns_map, "ipv6", dns.ipv6);
         insert_bool(&mut dns_map, "use-hosts", dns.use_hosts);
-        insert_str_val(&mut dns_map, "enhanced-mode", &dns.enhanced_mode);
-
-        let default_ns: Vec<Value> = dns
-            .default_nameserver
-            .iter()
-            .map(|s| Value::String(s.clone()))
-            .collect();
-        dns_map.insert(
-            Value::String("default-nameserver".into()),
-            Value::Sequence(default_ns),
+        insert_str_val(&mut dns_map, "enhanced-mode", dns.enhanced_mode.as_str());
+        insert_string_seq(&mut dns_map, "default-nameserver", &dns.default_nameserver);
+        insert_string_seq(
+            &mut dns_map,
+            "proxy-server-nameserver",
+            &dns.proxy_server_nameserver,
         );
+        insert_string_seq(&mut dns_map, "direct-nameserver", &dns.direct_nameserver);
+        insert_string_seq(&mut dns_map, "nameserver", &dns.nameserver);
 
-        let ns: Vec<Value> = dns
-            .nameserver
-            .iter()
-            .map(|s| Value::String(s.clone()))
-            .collect();
-        dns_map.insert(Value::String("nameserver".into()), Value::Sequence(ns));
+        if dns.enhanced_mode == DnsMode::FakeIp {
+            insert_str_val(&mut dns_map, "fake-ip-range", &dns.fake_ip_range);
+            insert_str_val(&mut dns_map, "fake-ip-filter-mode", "rule");
+            dns_map.insert(
+                Value::String("fake-ip-filter".into()),
+                Value::Sequence(build_fake_ip_filter(output)),
+            );
+        }
 
         config.insert(Value::String("dns".into()), Value::Mapping(dns_map));
     }
@@ -238,6 +247,40 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         .map_err(|e| SsconvError::Generator(format!("yaml serialize: {e}")))
 }
 
+fn build_fake_ip_filter(output: &PipelineOutput) -> Vec<Value> {
+    let mut filters: Vec<Value> = LOCAL_REAL_IP_DNS_RULES
+        .iter()
+        .map(|rule| Value::String((*rule).to_string()))
+        .collect();
+
+    // DNS rules can inspect domain and classical providers. IP-CIDR providers
+    // cannot classify a DNS question before the real address is known, so
+    // those remain connection-stage routing rules.
+    for rule_set in &output.request.rule_sets {
+        let (_, behavior) = rule::resolve_rule_source(rule_set);
+        if behavior == RuleBehavior::IpCidr {
+            continue;
+        }
+        let action = if rule_set.policy == "Proxy" {
+            "fake-ip"
+        } else {
+            "real-ip"
+        };
+        filters.push(Value::String(format!(
+            "RULE-SET,{},{action}",
+            rule::rule_provider_name(&rule_set.source)
+        )));
+    }
+
+    let final_action = if output.request.final_policy == "Proxy" {
+        "fake-ip"
+    } else {
+        "real-ip"
+    };
+    filters.push(Value::String(format!("MATCH,{final_action}")));
+    filters
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -252,6 +295,14 @@ fn insert_bool(map: &mut Mapping, key: &str, val: bool) {
 
 fn insert_number(map: &mut Mapping, key: &str, val: u64) {
     map.insert(Value::String(key.into()), Value::Number(val.into()));
+}
+
+fn insert_string_seq(map: &mut Mapping, key: &str, items: &[String]) {
+    let seq = items
+        .iter()
+        .map(|item| Value::String(item.clone()))
+        .collect();
+    map.insert(Value::String(key.into()), Value::Sequence(seq));
 }
 
 fn insert_opt_str(map: &mut Mapping, key: &str, val: &Option<String>) {

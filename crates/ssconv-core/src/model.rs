@@ -642,12 +642,49 @@ pub struct DnsConfig {
     pub ipv6: bool,
     #[serde(default)]
     pub use_hosts: bool,
-    #[serde(default = "default_enhanced_mode")]
-    pub enhanced_mode: String,
+    #[serde(default)]
+    pub enhanced_mode: DnsMode,
+    #[serde(default = "default_fake_ip_range")]
+    pub fake_ip_range: String,
     #[serde(default = "default_default_nameservers")]
     pub default_nameserver: Vec<String>,
+    #[serde(default = "default_proxy_server_nameservers")]
+    pub proxy_server_nameserver: Vec<String>,
+    #[serde(default = "default_direct_nameservers")]
+    pub direct_nameserver: Vec<String>,
     #[serde(default = "default_nameservers")]
     pub nameserver: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DnsMode {
+    #[default]
+    FakeIp,
+    RedirHost,
+}
+
+impl DnsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FakeIp => "fake-ip",
+            Self::RedirHost => "redir-host",
+        }
+    }
+}
+
+impl std::str::FromStr for DnsMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "fake-ip" => Ok(Self::FakeIp),
+            "redir-host" => Ok(Self::RedirHost),
+            _ => Err(format!(
+                "unknown DNS mode '{value}'; expected fake-ip or redir-host"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -692,8 +729,11 @@ impl Default for DnsConfig {
             listen: default_dns_listen(),
             ipv6: false,
             use_hosts: false,
-            enhanced_mode: default_enhanced_mode(),
+            enhanced_mode: DnsMode::default(),
+            fake_ip_range: default_fake_ip_range(),
             default_nameserver: default_default_nameservers(),
+            proxy_server_nameserver: default_proxy_server_nameservers(),
+            direct_nameserver: default_direct_nameservers(),
             nameserver: default_nameservers(),
         }
     }
@@ -725,22 +765,26 @@ fn default_true() -> bool {
     true
 }
 fn default_dns_listen() -> String {
-    "0.0.0.0:1053".into()
+    "127.0.0.1:1053".into()
 }
-fn default_enhanced_mode() -> String {
-    "redir-host".into()
+fn default_fake_ip_range() -> String {
+    "198.18.0.1/16".into()
 }
 fn default_default_nameservers() -> Vec<String> {
-    vec!["119.29.29.29".into(), "223.5.5.5".into()]
+    vec!["tls://223.5.5.5:853".into(), "tls://1.12.12.12:853".into()]
+}
+fn default_proxy_server_nameservers() -> Vec<String> {
+    default_default_nameservers()
+}
+fn default_direct_nameservers() -> Vec<String> {
+    default_default_nameservers()
 }
 fn default_nameservers() -> Vec<String> {
     vec![
-        "119.29.29.29".into(),
-        "223.5.5.5".into(),
-        "tls://223.5.5.5:853".into(),
-        "tls://223.6.6.6:853".into(),
-        "tls://120.53.53.53:853".into(),
-        "tls://1.12.12.12:853".into(),
+        "https://1.1.1.1/dns-query#Proxy".into(),
+        "https://1.0.0.1/dns-query#Proxy".into(),
+        "https://8.8.8.8/dns-query#Proxy".into(),
+        "https://8.8.4.4/dns-query#Proxy".into(),
     ]
 }
 fn default_sniff() -> BTreeMap<String, SniffProtocolConfig> {

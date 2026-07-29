@@ -8,7 +8,7 @@ CLI, HTTP, and (future) WASM.
 ## Features
 
 - **Subscription parsing** -- SS (SIP002 + legacy), VMess, Trojan, VLESS, SSR, Hysteria, Hysteria2, AnyTLS, TUIC, SOCKS5, HTTP proxy links, base64-encoded lists, Clash / Mihomo YAML with expanded outbound proxy type support
-- **Clash / Mihomo generation** -- complete YAML configs with proxies, proxy-groups, rules, rule-providers, sniffer, and DNS
+- **Clash / Mihomo generation** -- complete YAML configs with proxies, proxy-groups, rules, rule-providers, sniffer, and rule-aware DNS
 - **External rule mixing** -- fetch, cache, and compile rule sets from [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script), or any URL
 - **Single-URL request model** -- the entire conversion request can be encoded into one shareable URL
 - **Web frontend** -- built-in rule-set explorer and request builder with 400+ curated rules
@@ -71,6 +71,7 @@ ssconv convert \
   --sub "https://example.com/sub" \
   --rule "geosite:google>Proxy" \
   --rule "geoip:cn>DIRECT" \
+  --dns-mode fake-ip \
   --final-policy Proxy
 
 # With low-memory MRS providers where available
@@ -149,6 +150,7 @@ GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy,geoip:cn>DIRE
 | `inline`  | Inline rules instead of rule-providers (`true`/`false`) | `true` |
 | `mrs`     | Prefer MRS for compatible rule-providers (`true`/`false`) | `true` |
 | `port`    | Clash mixed-port | `7891` |
+| `dns`     | DNS mode (default: `fake-ip`) | `fake-ip`, `redir-host` |
 
 #### Full Mode (compressed JSON)
 
@@ -182,7 +184,10 @@ The `q` parameter contains `BASE64URL(DEFLATE(JSON))` where the JSON is a
     "allow_lan": false,
     "mrs_rule_providers": true,
     "log_level": "info",
-    "external_controller": "127.0.0.1:9090"
+    "external_controller": "127.0.0.1:9090",
+    "dns": {
+      "enhanced_mode": "fake-ip"
+    }
   }
 }
 ```
@@ -225,6 +230,31 @@ When multiple subscriptions are fetched, the first response providing each
 header wins.
 
 ## Rule System
+
+### DNS Modes
+
+`ssconv` supports two DNS strategies through `--dns-mode`, the simple-query
+`dns` parameter, or `clash_options.dns.enhanced_mode`:
+
+- **`fake-ip` (default):** emits Mihomo's rule-based fake-IP filter. Domain and
+  classical rule providers requested with policy `Proxy` use `fake-ip`; all
+  other requested policies use `real-ip`. The final `MATCH` action follows
+  `final_policy`. IP-CIDR providers are skipped because a DNS question has no
+  resolved address to match yet.
+- **`redir-host`:** omits all fake-IP fields and always returns real DNS
+  answers. This avoids fake-IP application compatibility issues.
+
+Both strategies use the same resolver topology:
+
+- Cloudflare (`1.1.1.1`, `1.0.0.1`) and Google Public DNS (`8.8.8.8`,
+  `8.8.4.4`) DoH are reached through the `Proxy` policy.
+- Encrypted AliDNS/DNSPod resolvers bootstrap proxy-node domains and
+  re-resolve traffic selected for `DIRECT`.
+- DNS listens on loopback (`127.0.0.1:1053`) by default.
+
+Rule-aware fake-IP classification is static: it uses the policy in the
+conversion request. Changing an auto-created service group from `Proxy` to
+`DIRECT` at runtime does not rewrite the DNS filter.
 
 ### Rule Sources
 
@@ -485,6 +515,9 @@ All protocols are also parsed from Clash YAML `proxies` sections.
   (`.dat`, `.db`, `.mmdb`) are not parsed.
 - **No regex filtering**: Proxy group node filtering uses substring match, not
   full regex.
+- **DNS rule timing**: IP-CIDR/GeoIP rules cannot choose fake versus real DNS
+  answers before resolution. Pair important direct IP rules with a domain rule
+  set when real-IP application compatibility is required.
 - **URL length**: The compressed `q` parameter may exceed browser URL limits for
   very complex configurations.
 - **WireGuard**: Not yet supported.

@@ -56,6 +56,14 @@ pub enum Commands {
         #[arg(long, default_value = "7890")]
         port: u16,
 
+        /// DNS mode for generated Mihomo config
+        #[arg(
+            long,
+            default_value = "fake-ip",
+            value_parser = ["fake-ip", "redir-host"]
+        )]
+        dns_mode: String,
+
         /// Output file (default: stdout)
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -129,6 +137,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             mrs_rules,
             group,
             port,
+            dns_mode,
             output,
             cache_dir,
             cache_ttl,
@@ -252,6 +261,12 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 clash_options: ClashOptions {
                     mixed_port: port,
                     mrs_rule_providers: mrs_rules,
+                    dns: Some(DnsConfig {
+                        enhanced_mode: dns_mode
+                            .parse::<DnsMode>()
+                            .expect("clap validates DNS mode"),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
             };

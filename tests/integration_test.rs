@@ -1118,22 +1118,15 @@ fn test_generated_config_includes_sniffer_defaults() {
 
     // Sniffer section
     let sniffer = yaml.get("sniffer").expect("should have sniffer section");
-    assert_eq!(sniffer.get("enable").unwrap().as_bool().unwrap(), true);
-    assert_eq!(
-        sniffer.get("force-dns-mapping").unwrap().as_bool().unwrap(),
-        true
-    );
-    assert_eq!(
-        sniffer.get("parse-pure-ip").unwrap().as_bool().unwrap(),
-        false
-    );
-    assert_eq!(
+    assert!(sniffer.get("enable").unwrap().as_bool().unwrap());
+    assert!(sniffer.get("force-dns-mapping").unwrap().as_bool().unwrap());
+    assert!(!sniffer.get("parse-pure-ip").unwrap().as_bool().unwrap());
+    assert!(
         sniffer
             .get("override-destination")
             .unwrap()
             .as_bool()
-            .unwrap(),
-        true
+            .unwrap()
     );
 
     // sniff.TLS.ports
@@ -1157,14 +1150,30 @@ fn test_generated_config_includes_dns_defaults() {
     let output = convert(input).unwrap();
     let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
 
+    assert!(
+        yaml.get("tun").is_none(),
+        "TUN must be left to client-side overrides"
+    );
+
     let dns = yaml.get("dns").expect("should have dns section");
-    assert_eq!(dns.get("enable").unwrap().as_bool().unwrap(), true);
-    assert_eq!(dns.get("listen").unwrap().as_str().unwrap(), "0.0.0.0:1053");
-    assert_eq!(dns.get("ipv6").unwrap().as_bool().unwrap(), false);
-    assert_eq!(dns.get("use-hosts").unwrap().as_bool().unwrap(), false);
+    assert!(dns.get("enable").unwrap().as_bool().unwrap());
+    assert_eq!(
+        dns.get("listen").unwrap().as_str().unwrap(),
+        "127.0.0.1:1053"
+    );
+    assert!(!dns.get("ipv6").unwrap().as_bool().unwrap());
+    assert!(!dns.get("use-hosts").unwrap().as_bool().unwrap());
     assert_eq!(
         dns.get("enhanced-mode").unwrap().as_str().unwrap(),
-        "redir-host"
+        "fake-ip"
+    );
+    assert_eq!(
+        dns.get("fake-ip-range").unwrap().as_str().unwrap(),
+        "198.18.0.1/16"
+    );
+    assert_eq!(
+        dns.get("fake-ip-filter-mode").unwrap().as_str().unwrap(),
+        "rule"
     );
 
     let default_ns = dns
@@ -1173,11 +1182,106 @@ fn test_generated_config_includes_dns_defaults() {
         .as_sequence()
         .unwrap();
     assert_eq!(default_ns.len(), 2);
-    assert_eq!(default_ns[0].as_str().unwrap(), "119.29.29.29");
+    assert_eq!(default_ns[0].as_str().unwrap(), "tls://223.5.5.5:853");
+
+    for key in ["proxy-server-nameserver", "direct-nameserver"] {
+        let servers = dns.get(key).unwrap().as_sequence().unwrap();
+        assert_eq!(servers, default_ns);
+    }
 
     let ns = dns.get("nameserver").unwrap().as_sequence().unwrap();
-    assert!(ns.len() >= 6);
-    assert!(ns.iter().any(|v| v.as_str().unwrap().contains("tls://")));
+    assert_eq!(ns.len(), 4);
+    assert!(ns.iter().any(|v| v.as_str().unwrap().contains("1.1.1.1")));
+    assert!(ns.iter().any(|v| v.as_str().unwrap().contains("8.8.8.8")));
+    assert!(ns.iter().all(|v| v.as_str().unwrap().ends_with("#Proxy")));
+
+    let filter = dns.get("fake-ip-filter").unwrap().as_sequence().unwrap();
+    assert!(
+        filter
+            .iter()
+            .any(|v| v.as_str() == Some("DOMAIN-SUFFIX,lan,real-ip"))
+    );
+    assert_eq!(filter.last().unwrap().as_str(), Some("MATCH,real-ip"));
+}
+
+#[test]
+fn test_fake_ip_filter_follows_domain_rule_policies() {
+    let mut request = simple_request();
+    request.rule_sets = vec![
+        RuleSetSource {
+            source: "geosite:google".into(),
+            policy: "Proxy".into(),
+            behavior: RuleBehavior::Domain,
+            inline: false,
+        },
+        RuleSetSource {
+            source: "geosite:cn".into(),
+            policy: "DIRECT".into(),
+            behavior: RuleBehavior::Domain,
+            inline: false,
+        },
+        RuleSetSource {
+            source: "geoip:cn".into(),
+            policy: "DIRECT".into(),
+            behavior: RuleBehavior::IpCidr,
+            inline: false,
+        },
+        RuleSetSource {
+            source: "Clash:AdvertisingLite".into(),
+            policy: "REJECT".into(),
+            behavior: RuleBehavior::Classical,
+            inline: false,
+        },
+    ];
+    request.final_policy = "Proxy".into();
+
+    let output = convert(PipelineInput {
+        request,
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    })
+    .unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let filter: Vec<&str> = yaml["dns"]["fake-ip-filter"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+
+    assert!(filter.contains(&"RULE-SET,geosite-google,fake-ip"));
+    assert!(filter.contains(&"RULE-SET,geosite-cn,real-ip"));
+    assert!(filter.contains(&"RULE-SET,Clash-AdvertisingLite,real-ip"));
+    assert!(
+        !filter.iter().any(|rule| rule.contains("geoip-cn")),
+        "IP-CIDR providers cannot classify DNS questions"
+    );
+    assert_eq!(filter.last().copied(), Some("MATCH,fake-ip"));
+}
+
+#[test]
+fn test_redir_host_mode_omits_fake_ip_configuration() {
+    let mut request = simple_request();
+    request.clash_options.dns = Some(DnsConfig {
+        enhanced_mode: DnsMode::RedirHost,
+        ..Default::default()
+    });
+
+    let output = convert(PipelineInput {
+        request,
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    })
+    .unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let dns = &yaml["dns"];
+
+    assert_eq!(dns["enhanced-mode"].as_str(), Some("redir-host"));
+    assert!(dns.get("fake-ip-range").is_none());
+    assert!(dns.get("fake-ip-filter-mode").is_none());
+    assert!(dns.get("fake-ip-filter").is_none());
+    assert!(dns.get("proxy-server-nameserver").is_some());
+    assert!(dns.get("direct-nameserver").is_some());
 }
 
 // ---------------------------------------------------------------------------

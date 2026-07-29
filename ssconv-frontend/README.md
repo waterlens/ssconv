@@ -8,6 +8,7 @@ A lightweight rule-set explorer and request builder for the ssconv backend.
 - Highlighted major groups (China, GlobalMedia, Apple, Google, OpenAI, etc.)
 - Compose conversion requests visually
 - Choose standard provider, low-memory MRS provider, or inline rule mode
+- Choose rule-aware `fake-ip` or compatibility-first `redir-host` DNS
 - Generate:
   - Backend URL with encoded `q` parameter
   - CLI command example
@@ -68,12 +69,19 @@ The frontend generates requests matching the backend `ConversionRequest` schema:
     {"source": "AdGuard:Advertising", "policy": "REJECT", "inline": true}
   ],
   "final_policy": "Proxy",
-  "clash_options": {"mrs_rule_providers": true}
+  "clash_options": {
+    "mrs_rule_providers": true,
+    "dns": {"enhanced_mode": "fake-ip"}
+  }
 }
 ```
 
 MRS provider mode upgrades compatible MetaRules `geosite:`, `geoip:`, and
 `asn:` presets to precompiled `.mrs` files. Classical providers remain in
 their normal YAML/text format.
+
+In `fake-ip` mode, domain/classical rule sets whose requested policy is
+`Proxy` return fake IPs; other rule sets return real IPs. IP-CIDR providers
+remain connection-stage rules because they cannot classify a DNS question.
 
 The `q` parameter encoding is: `BASE64URL(DEFLATE_RAW(JSON))`.

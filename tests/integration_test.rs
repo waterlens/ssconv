@@ -618,7 +618,9 @@ fn test_hysteria2_yaml() {
         p.get("obfs-password").unwrap().as_str().unwrap(),
         "obfspass"
     );
-    assert_eq!(p.get("alpn").unwrap().as_str().unwrap(), "h3");
+    let alpn = p.get("alpn").unwrap().as_sequence().unwrap();
+    assert_eq!(alpn.len(), 1);
+    assert_eq!(alpn[0].as_str().unwrap(), "h3");
 }
 
 #[test]
@@ -1359,4 +1361,272 @@ fn test_decode_normal_request_still_works() {
     let encoded = encode_request(&req).unwrap();
     let decoded = decode_request(&encoded).unwrap();
     assert_eq!(decoded.rule_sets.len(), 50);
+}
+
+// ---------------------------------------------------------------------------
+// Regression tests for generator, pipeline, collisions, custom groups
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_custom_proxy_group_without_proxy_name_updates_dns_fake_ip_and_service_groups() {
+    let request = ConversionRequest {
+        target: OutputTarget::Clash,
+        subscriptions: vec!["https://example.com/sub".into()],
+        proxy_groups: vec![ProxyGroupConfig {
+            name: "Main".into(),
+            group_type: ProxyGroupType::Select,
+            filter: None,
+            extra_proxies: vec!["DIRECT".into()],
+            url: None,
+            interval: None,
+            tolerance: None,
+            policy_only: false,
+        }],
+        rule_sets: vec![
+            RuleSetSource {
+                source: "geosite:google".into(),
+                policy: "Main".into(),
+                behavior: RuleBehavior::Domain,
+                inline: false,
+            },
+            RuleSetSource {
+                source: "geosite:cn".into(),
+                policy: "DIRECT".into(),
+                behavior: RuleBehavior::Domain,
+                inline: false,
+            },
+            RuleSetSource {
+                source: "Clash:Apple".into(),
+                policy: "GROUP".into(),
+                behavior: RuleBehavior::Classical,
+                inline: false,
+            },
+        ],
+        final_policy: "Main".into(),
+        clash_options: ClashOptions::default(),
+    };
+
+    let output = convert(PipelineInput {
+        request,
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    })
+    .unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+
+    // DNS nameservers must reference #Main, never non-existent #Proxy
+    let dns = yaml.get("dns").unwrap();
+    let nameserver = dns.get("nameserver").unwrap().as_sequence().unwrap();
+    for entry in nameserver {
+        let s = entry.as_str().unwrap();
+        assert!(!s.contains("#Proxy"), "unexpected hardcoded #Proxy in {s}");
+        assert!(s.ends_with("#Main"), "expected #Main in {s}");
+    }
+
+    // fake-ip-filter must route geosite-google (policy "Main") to fake-ip and geosite-cn to real-ip
+    let filter = dns.get("fake-ip-filter").unwrap().as_sequence().unwrap();
+    assert!(
+        filter
+            .iter()
+            .any(|v| v.as_str() == Some("RULE-SET,geosite-google,fake-ip"))
+    );
+    assert!(
+        filter
+            .iter()
+            .any(|v| v.as_str() == Some("RULE-SET,geosite-cn,real-ip"))
+    );
+    assert!(filter.iter().any(|v| v.as_str() == Some("MATCH,fake-ip")));
+
+    // Auto-created Apple service group must reference Main, not non-existent Proxy
+    let groups = yaml.get("proxy-groups").unwrap().as_sequence().unwrap();
+    let apple = groups
+        .iter()
+        .find(|g| g.get("name").and_then(|v| v.as_str()) == Some("Apple"))
+        .unwrap();
+    let apple_proxies: Vec<&str> = apple
+        .get("proxies")
+        .unwrap()
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(apple_proxies.contains(&"Main"));
+    assert!(!apple_proxies.contains(&"Proxy"));
+}
+
+#[test]
+fn test_empty_proxy_group_falls_back_to_direct() {
+    let request = ConversionRequest {
+        target: OutputTarget::Clash,
+        subscriptions: vec!["https://example.com/sub".into()],
+        proxy_groups: vec![ProxyGroupConfig {
+            name: "Japan".into(),
+            group_type: ProxyGroupType::UrlTest,
+            filter: Some("^JP-".into()),
+            extra_proxies: vec![],
+            url: Some("http://www.gstatic.com/generate_204".into()),
+            interval: Some(300),
+            tolerance: None,
+            policy_only: false,
+        }],
+        rule_sets: vec![],
+        final_policy: "DIRECT".into(),
+        clash_options: ClashOptions::default(),
+    };
+
+    let output = convert(PipelineInput {
+        request,
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    })
+    .unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let groups = yaml.get("proxy-groups").unwrap().as_sequence().unwrap();
+    let japan_proxies = groups[0].get("proxies").unwrap().as_sequence().unwrap();
+    assert_eq!(japan_proxies.len(), 1);
+    assert_eq!(japan_proxies[0].as_str(), Some("DIRECT"));
+}
+
+#[test]
+fn test_provider_and_group_name_collisions_are_disambiguated() {
+    let request = ConversionRequest {
+        target: OutputTarget::Clash,
+        subscriptions: vec!["https://example.com/sub".into()],
+        proxy_groups: vec![ProxyGroupConfig {
+            name: "Proxy".into(),
+            group_type: ProxyGroupType::Select,
+            filter: None,
+            extra_proxies: vec!["DIRECT".into()],
+            url: None,
+            interval: None,
+            tolerance: None,
+            policy_only: false,
+        }],
+        rule_sets: vec![
+            RuleSetSource {
+                source: "Clash:Apple".into(),
+                policy: "GROUP".into(),
+                behavior: RuleBehavior::Classical,
+                inline: false,
+            },
+            RuleSetSource {
+                source: "Surge:Apple".into(),
+                policy: "GROUP".into(),
+                behavior: RuleBehavior::Classical,
+                inline: false,
+            },
+            RuleSetSource {
+                source: "https://example.com/a/rules.yaml".into(),
+                policy: "Proxy".into(),
+                behavior: RuleBehavior::Domain,
+                inline: false,
+            },
+            RuleSetSource {
+                source: "https://example.com/b/rules.yaml".into(),
+                policy: "DIRECT".into(),
+                behavior: RuleBehavior::Domain,
+                inline: false,
+            },
+        ],
+        final_policy: "Proxy".into(),
+        clash_options: ClashOptions::default(),
+    };
+
+    let output = convert(PipelineInput {
+        request,
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    })
+    .unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+
+    // Both URL providers should coexist without overwriting each other
+    let providers = yaml.get("rule-providers").unwrap().as_mapping().unwrap();
+    assert_eq!(providers.len(), 4);
+
+    // Both GROUP policies should produce distinct proxy-groups: Apple and Apple-2
+    let group_names: Vec<&str> = yaml
+        .get("proxy-groups")
+        .unwrap()
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|g| g.get("name").and_then(|v| v.as_str()))
+        .collect();
+    assert!(group_names.contains(&"Apple"));
+    assert!(group_names.contains(&"Apple-2"));
+}
+
+#[test]
+fn test_all_invalid_subscriptions_returns_error() {
+    let input = PipelineInput {
+        request: simple_request(),
+        subscription_contents: vec!["not a valid subscription at all!!!".into()],
+        rule_set_contents: vec![],
+    };
+    assert!(convert(input).is_err());
+}
+
+#[test]
+fn test_missing_inline_adguard_content_errors_without_invalid_http_fallback() {
+    let mut req = simple_request();
+    req.rule_sets = vec![RuleSetSource {
+        source: "AdGuard:Advertising".into(),
+        policy: "REJECT".into(),
+        behavior: RuleBehavior::Domain,
+        inline: true,
+    }];
+    let err = convert(PipelineInput {
+        request: req,
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![], // intentionally missing
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("inline rule content missing"));
+}
+
+#[test]
+fn test_vmess_and_ss_plugin_yaml_output() {
+    let vmess_json = serde_json::json!({
+        "v": "2", "ps": "VMess-SNI", "add": "vm.example.com",
+        "port": 443, "id": "a3482e88-686a-4a58-8126-99c9df64b7bf",
+        "aid": 0, "net": "ws", "host": "", "path": "/ws", "tls": "tls",
+        "sni": "tls.example.com"
+    });
+    let vmess_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        vmess_json.to_string().as_bytes(),
+    );
+    let sub = format!(
+        "vmess://{vmess_b64}\nss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:8388/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#SS-Plugin\n"
+    );
+    let output = convert_sub(&sub);
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let proxies = yaml.get("proxies").unwrap().as_sequence().unwrap();
+
+    // VMess emits servername (not sni) and omits empty Host header
+    let vmess = &proxies[0];
+    assert!(vmess.get("sni").is_none());
+    assert_eq!(
+        vmess.get("servername").and_then(|v| v.as_str()),
+        Some("tls.example.com")
+    );
+    let ws = vmess.get("ws-opts").unwrap();
+    assert!(ws.get("headers").is_none());
+
+    // SS emits plugin: obfs and plugin-opts as YAML mapping
+    let ss = &proxies[1];
+    assert_eq!(ss.get("plugin").and_then(|v| v.as_str()), Some("obfs"));
+    let opts = ss.get("plugin-opts").unwrap().as_mapping().unwrap();
+    assert_eq!(
+        opts.get(serde_yaml::Value::String("mode".into()))
+            .and_then(|v| v.as_str()),
+        Some("http")
+    );
+    assert_eq!(
+        opts.get(serde_yaml::Value::String("host".into()))
+            .and_then(|v| v.as_str()),
+        Some("cdn.example.com")
+    );
 }

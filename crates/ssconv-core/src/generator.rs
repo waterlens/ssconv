@@ -70,9 +70,101 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         config.insert(Value::String("sniffer".into()), Value::Mapping(sniffer_map));
     }
 
+    // Identify the primary proxy group so DNS nameservers and auto-created
+    // service groups never reference a non-existent hardcoded "Proxy" group.
+    let has_proxy_group = output
+        .request
+        .proxy_groups
+        .iter()
+        .any(|g| g.name == "Proxy");
+    let primary_proxy_group: Option<&str> = if has_proxy_group {
+        Some("Proxy")
+    } else {
+        output
+            .request
+            .proxy_groups
+            .iter()
+            .find(|g| !g.policy_only)
+            .map(|g| g.name.as_str())
+    };
+
+    // Pre-resolve rule sets, disambiguating provider names and per-service group
+    // names upfront so DNS fake-ip-filter, proxy-groups, rule-providers, and
+    // rules always agree on exact identifiers.
+    let existing_group_names: std::collections::HashSet<String> = output
+        .request
+        .proxy_groups
+        .iter()
+        .map(|g| g.name.clone())
+        .collect();
+    let mut all_groups = output.request.proxy_groups.clone();
+    let mut seen_group_names: std::collections::HashSet<String> = existing_group_names.clone();
+    let mut used_provider_names: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut resolved_rules: Vec<ResolvedRuleEntry> =
+        Vec::with_capacity(output.request.rule_sets.len());
+
+    for rs in &output.request.rule_sets {
+        rule::validate_rule_source(rs)?;
+        let prefer_mrs = opts.mrs_rule_providers && !rs.inline;
+        let (url, behavior, format) = rule::resolve_rule_provider_source(rs, prefer_mrs);
+        let provider_name = unique_name(
+            rule::rule_provider_name(&rs.source),
+            &mut used_provider_names,
+        );
+
+        let base_group = rule::group_name_from_source(&rs.source);
+        let target_group = if existing_group_names.contains(&base_group) && base_group == rs.policy
+        {
+            base_group
+        } else {
+            let group_name = unique_name(base_group, &mut seen_group_names);
+            let mut extras = vec![rs.policy.clone()];
+            if let Some(primary) = primary_proxy_group
+                && primary != rs.policy.as_str()
+            {
+                extras.push(primary.to_string());
+            }
+            for opt in &["DIRECT", "REJECT"] {
+                if !extras.iter().any(|e| e == opt) {
+                    extras.push((*opt).to_string());
+                }
+            }
+            all_groups.push(ProxyGroupConfig {
+                name: group_name.clone(),
+                group_type: ProxyGroupType::Select,
+                filter: None,
+                extra_proxies: extras,
+                url: None,
+                interval: None,
+                tolerance: None,
+                policy_only: true,
+            });
+            group_name
+        };
+
+        resolved_rules.push(ResolvedRuleEntry {
+            source: rs.source.clone(),
+            requested_policy: rs.policy.clone(),
+            target_group,
+            provider_name,
+            url,
+            behavior,
+            format,
+            inline: rs.inline,
+        });
+    }
+
     // DNS (always emitted with defaults)
     {
-        let dns = opts.dns.as_ref().cloned().unwrap_or_default();
+        let mut dns = opts.dns.as_ref().cloned().unwrap_or_default();
+        if !has_proxy_group && dns.nameserver == DnsConfig::default().nameserver {
+            dns.nameserver = dns
+                .nameserver
+                .into_iter()
+                .map(|ns| rewrite_default_dns_policy(&ns, primary_proxy_group))
+                .collect();
+        }
         let mut dns_map = Mapping::new();
         insert_bool(&mut dns_map, "enable", dns.enable);
         insert_str_val(&mut dns_map, "listen", &dns.listen);
@@ -93,7 +185,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
             insert_str_val(&mut dns_map, "fake-ip-filter-mode", "rule");
             dns_map.insert(
                 Value::String("fake-ip-filter".into()),
-                Value::Sequence(build_fake_ip_filter(output)),
+                Value::Sequence(build_fake_ip_filter(output, &resolved_rules)),
             );
         }
 
@@ -103,50 +195,6 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     // Proxies
     let proxies: Vec<Value> = output.nodes.iter().map(proxy_to_value).collect();
     config.insert(Value::String("proxies".into()), Value::Sequence(proxies));
-
-    // Auto-create per-service proxy-groups for each rule set.
-    // Each rule routes to a group named after its source shorthand.
-    // The policy (e.g. "Proxy") becomes the default selection in that group.
-    let existing_group_names: std::collections::HashSet<String> = output
-        .request
-        .proxy_groups
-        .iter()
-        .map(|g| g.name.clone())
-        .collect();
-
-    let mut all_groups = output.request.proxy_groups.clone();
-    let mut seen_group_names: std::collections::HashSet<String> = existing_group_names;
-    let mut rewritten_rule_sets: Vec<RuleSetSource> = Vec::new();
-
-    for rs in &output.request.rule_sets {
-        let group_name = rule::group_name_from_source(&rs.source);
-
-        if seen_group_names.insert(group_name.clone()) {
-            let mut extras = vec![rs.policy.clone()];
-            for opt in &["Proxy", "DIRECT", "REJECT"] {
-                if *opt != rs.policy.as_str() {
-                    extras.push(opt.to_string());
-                }
-            }
-            all_groups.push(ProxyGroupConfig {
-                name: group_name.clone(),
-                group_type: ProxyGroupType::Select,
-                filter: None,
-                extra_proxies: extras,
-                url: None,
-                interval: None,
-                tolerance: None,
-                policy_only: true,
-            });
-        }
-
-        rewritten_rule_sets.push(RuleSetSource {
-            source: rs.source.clone(),
-            policy: group_name,
-            behavior: rs.behavior.clone(),
-            inline: rs.inline,
-        });
-    }
 
     // Proxy groups
     let node_names: Vec<String> = output.nodes.iter().map(|n| n.name.clone()).collect();
@@ -163,40 +211,46 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     let mut rule_providers = Mapping::new();
     let mut rules: Vec<Value> = Vec::new();
 
-    // Build a map of inline content keyed by source
-    let inline_content: std::collections::HashMap<String, &str> = output
-        .rule_set_contents
-        .iter()
-        .map(|(rs, content)| (rs.source.clone(), content.as_str()))
-        .collect();
+    // Build a map of inline contents keyed by source (preserving order for duplicates)
+    let mut inline_content: std::collections::HashMap<&str, std::collections::VecDeque<&str>> =
+        std::collections::HashMap::new();
+    for (rs, content) in &output.rule_set_contents {
+        inline_content
+            .entry(rs.source.as_str())
+            .or_default()
+            .push_back(content.as_str());
+    }
 
-    for rs in &rewritten_rule_sets {
-        rule::validate_rule_source(rs)?;
-        // Inline rules still need their text/YAML source fetched by ssconv.
-        // MRS is only used for remote providers that Mihomo loads itself.
-        let prefer_mrs = opts.mrs_rule_providers && !rs.inline;
-        let (url, behavior, format) = rule::resolve_rule_provider_source(rs, prefer_mrs);
-        let provider_name = rule::rule_provider_name(&rs.source);
-
+    for entry in &resolved_rules {
         let mut provider = Mapping::new();
-        insert_str_val(&mut provider, "behavior", behavior.as_str());
+        insert_str_val(&mut provider, "behavior", entry.behavior.as_str());
 
-        if rs.inline {
-            // Inline provider: embed content in payload field
-            if let Some(content) = inline_content.get(&rs.source) {
+        if entry.inline {
+            let fetched = inline_content.get_mut(entry.source.as_str()).and_then(|q| {
+                if q.len() > 1 {
+                    q.pop_front()
+                } else {
+                    q.front().copied()
+                }
+            });
+            if let Some(content) = fetched {
                 insert_str_val(&mut provider, "type", "inline");
-                // Parse the content into a payload sequence
-                let payload = build_inline_payload(content, &rs.source)?;
+                let payload = build_inline_payload(content, &entry.source, &entry.behavior)?;
                 provider.insert(Value::String("payload".into()), payload);
+            } else if !rule::source_family(&entry.source).supports_provider_mode() {
+                return Err(SsconvError::InvalidRule(format!(
+                    "inline rule content missing for '{}', which cannot fall back to http rule-provider",
+                    entry.source
+                )));
             } else {
                 // Fallback to http if content wasn't fetched
                 insert_str_val(&mut provider, "type", "http");
-                insert_str_val(&mut provider, "format", format);
-                insert_str_val(&mut provider, "url", &url);
+                insert_str_val(&mut provider, "format", entry.format);
+                insert_str_val(&mut provider, "url", &entry.url);
                 insert_str_val(
                     &mut provider,
                     "path",
-                    &format!("./ruleset/{provider_name}.{format}"),
+                    &format!("./ruleset/{}.{}", entry.provider_name, entry.format),
                 );
                 provider.insert(
                     Value::String("interval".into()),
@@ -206,12 +260,12 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         } else {
             // Remote provider
             insert_str_val(&mut provider, "type", "http");
-            insert_str_val(&mut provider, "format", format);
-            insert_str_val(&mut provider, "url", &url);
+            insert_str_val(&mut provider, "format", entry.format);
+            insert_str_val(&mut provider, "url", &entry.url);
             insert_str_val(
                 &mut provider,
                 "path",
-                &format!("./ruleset/{provider_name}.{format}"),
+                &format!("./ruleset/{}.{}", entry.provider_name, entry.format),
             );
             provider.insert(
                 Value::String("interval".into()),
@@ -220,12 +274,12 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         }
 
         rule_providers.insert(
-            Value::String(provider_name.clone()),
+            Value::String(entry.provider_name.clone()),
             Value::Mapping(provider),
         );
         rules.push(Value::String(format!(
             "RULE-SET,{},{}",
-            provider_name, rs.policy
+            entry.provider_name, entry.target_group
         )));
     }
 
@@ -247,7 +301,50 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         .map_err(|e| SsconvError::Generator(format!("yaml serialize: {e}")))
 }
 
-fn build_fake_ip_filter(output: &PipelineOutput) -> Vec<Value> {
+struct ResolvedRuleEntry {
+    source: String,
+    requested_policy: String,
+    target_group: String,
+    provider_name: String,
+    url: String,
+    behavior: RuleBehavior,
+    format: &'static str,
+    inline: bool,
+}
+
+fn unique_name(base: String, seen: &mut std::collections::HashSet<String>) -> String {
+    if seen.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if seen.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn rewrite_default_dns_policy(nameserver: &str, primary_proxy_group: Option<&str>) -> String {
+    if let Some(base) = nameserver.strip_suffix("#Proxy") {
+        match primary_proxy_group {
+            Some(group) => format!("{base}#{group}"),
+            None => base.to_string(),
+        }
+    } else {
+        nameserver.to_string()
+    }
+}
+
+fn is_non_proxy_policy(policy: &str) -> bool {
+    matches!(
+        policy.to_ascii_uppercase().as_str(),
+        "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS"
+    )
+}
+
+fn build_fake_ip_filter(output: &PipelineOutput, resolved: &[ResolvedRuleEntry]) -> Vec<Value> {
     let mut filters: Vec<Value> = LOCAL_REAL_IP_DNS_RULES
         .iter()
         .map(|rule| Value::String((*rule).to_string()))
@@ -256,26 +353,25 @@ fn build_fake_ip_filter(output: &PipelineOutput) -> Vec<Value> {
     // DNS rules can inspect domain and classical providers. IP-CIDR providers
     // cannot classify a DNS question before the real address is known, so
     // those remain connection-stage routing rules.
-    for rule_set in &output.request.rule_sets {
-        let (_, behavior) = rule::resolve_rule_source(rule_set);
-        if behavior == RuleBehavior::IpCidr {
+    for entry in resolved {
+        if entry.behavior == RuleBehavior::IpCidr {
             continue;
         }
-        let action = if rule_set.policy == "Proxy" {
-            "fake-ip"
-        } else {
+        let action = if is_non_proxy_policy(&entry.requested_policy) {
             "real-ip"
+        } else {
+            "fake-ip"
         };
         filters.push(Value::String(format!(
             "RULE-SET,{},{action}",
-            rule::rule_provider_name(&rule_set.source)
+            entry.provider_name
         )));
     }
 
-    let final_action = if output.request.final_policy == "Proxy" {
-        "fake-ip"
-    } else {
+    let final_action = if is_non_proxy_policy(&output.request.final_policy) {
         "real-ip"
+    } else {
+        "fake-ip"
     };
     filters.push(Value::String(format!("MATCH,{final_action}")));
     filters
@@ -458,7 +554,22 @@ fn emit_ss(map: &mut Mapping, ss: &ShadowsocksConfig) {
     insert_str_val(map, "cipher", &ss.cipher);
     insert_str_val(map, "password", &ss.password);
     insert_opt_str(map, "plugin", &ss.plugin);
-    insert_opt_str(map, "plugin-opts", &ss.plugin_opts);
+    if let Some(opts) = &ss.plugin_opts
+        && !opts.is_empty()
+    {
+        let mut opts_map = Mapping::new();
+        for (k, v) in opts {
+            if let Ok(yaml_v) = serde_yaml::to_value(v) {
+                opts_map.insert(Value::String(k.clone()), yaml_v);
+            }
+        }
+        if !opts_map.is_empty() {
+            map.insert(
+                Value::String("plugin-opts".into()),
+                Value::Mapping(opts_map),
+            );
+        }
+    }
     insert_opt_bool(map, "udp", &ss.udp);
 }
 
@@ -471,8 +582,14 @@ fn emit_vmess(map: &mut Mapping, v: &VmessConfig) {
     insert_str_val(map, "cipher", &v.cipher);
     insert_str_val(map, "network", &v.network);
     insert_bool(map, "tls", v.tls);
-    insert_opt_str(map, "sni", &v.sni);
-    insert_opt_str(map, "servername", &v.servername);
+    let servername = v
+        .servername
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| v.sni.as_deref().filter(|s| !s.is_empty()));
+    if let Some(sn) = servername {
+        insert_str_val(map, "servername", sn);
+    }
     if let Some(ws) = &v.ws_opts {
         emit_ws_opts(map, ws);
     }
@@ -629,54 +746,8 @@ fn emit_http(map: &mut Mapping, h: &HttpProxyConfig) {
 // ---------------------------------------------------------------------------
 
 /// Build a YAML payload sequence from fetched inline content.
-/// The content is parsed into individual rule strings for the `payload:` field.
-/// The `behavior` field is set separately on the provider mapping.
-/// This function just extracts entries from the raw content.
-/// For AdGuard, it converts to domain strings first.
-fn build_inline_payload(content: &str, source: &str) -> Result<Value> {
-    // For AdGuard, use dedicated parser → convert to domain strings
-    let family = rule::source_family(source);
-    let entries: Vec<String> = if matches!(family, rule::SourceFamily::AdGuard) {
-        let rules = rule::parse_adguard_rule_set(content, "placeholder")?;
-        rules
-            .into_iter()
-            .map(|r| {
-                if r.rule_type == RuleType::Match {
-                    "MATCH".to_string()
-                } else {
-                    // For domain behavior, just the domain
-                    r.payload
-                }
-            })
-            .collect()
-    } else {
-        // For YAML payload: format, extract the payload entries directly
-        if let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(content) {
-            if let Some(payload) = yaml.get("payload").and_then(|v| v.as_sequence()) {
-                payload
-                    .iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect()
-            } else {
-                // Plain text: each non-empty, non-comment line
-                content
-                    .lines()
-                    .map(|l| l.trim())
-                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                    .map(|l| l.to_string())
-                    .collect()
-            }
-        } else {
-            // Not YAML, treat as text list
-            content
-                .lines()
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(|l| l.to_string())
-                .collect()
-        }
-    };
-
+fn build_inline_payload(content: &str, source: &str, behavior: &RuleBehavior) -> Result<Value> {
+    let entries = rule::build_inline_payload_entries(content, source, behavior)?;
     let seq: Vec<Value> = entries.into_iter().map(Value::String).collect();
     Ok(Value::Sequence(seq))
 }
@@ -729,6 +800,11 @@ fn group_to_value(
         if !proxies.contains(extra) {
             proxies.push(extra.clone());
         }
+    }
+
+    // Mihomo rejects proxy groups with an empty `proxies` list.
+    if proxies.is_empty() {
+        proxies.push("DIRECT".to_string());
     }
 
     let proxy_values: Vec<Value> = proxies.into_iter().map(Value::String).collect();

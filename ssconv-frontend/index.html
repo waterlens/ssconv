@@ -542,14 +542,18 @@ function buildReqObj(){
   return req;
 }
 
+function shQuote(s){
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+
 function buildCli(){
   const o=opts(),parts=['ssconv convert'];
-  o.subs.forEach(s=>parts.push('  --sub "'+s+'"'));
-  selected.forEach((v,name)=>{parts.push('  --rule "'+(v.preset||o.prefix+':'+name)+'>'+v.policy+'"')});
+  o.subs.forEach(s=>parts.push('  --sub '+shQuote(s)));
+  selected.forEach((v,name)=>{parts.push('  --rule '+shQuote((v.preset||o.prefix+':'+name)+'>'+v.policy))});
   if(o.inline)parts.push('  --inline-rules');
   if(o.mrs)parts.push('  --mrs-rules');
-  parts.push('  --dns-mode '+o.dnsMode);
-  if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+o.finalPolicy);
+  parts.push('  --dns-mode '+shQuote(o.dnsMode));
+  if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+shQuote(o.finalPolicy));
 
   return parts.join(' \\\n');
 }

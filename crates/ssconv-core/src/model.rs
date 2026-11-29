@@ -94,8 +94,8 @@ pub struct ShadowsocksConfig {
     pub password: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plugin_opts: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "plugin-opts")]
+    pub plugin_opts: Option<BTreeMap<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub udp: Option<bool>,
 }

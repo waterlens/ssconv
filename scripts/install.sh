@@ -2,7 +2,7 @@
 # ssconv install / upgrade / uninstall script for Linux servers.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/waterlens/ssconv/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/waterlens/ssconv/main/scripts/install.sh | sudo bash
 #   bash install.sh [action] [options]
 #
 # Actions:
@@ -13,7 +13,7 @@
 #   help      Print this help message
 #
 # Options:
-#   -v, --version VERSION   Install a specific version (e.g. v0.1.0)
+#   -v, --version VERSION   Install a specific version (e.g. v0.2.1)
 #   -f, --file PATH         Install from a local archive (.tar.gz) or binary
 #   -r, --repo OWNER/REPO   GitHub repository (default: waterlens/ssconv)
 #   -y, --yes               Skip confirmation prompts
@@ -39,6 +39,18 @@ LOCAL_FILE=""
 YES=false
 NO_SYSTEMD=false
 
+CLEANUP_DIRS=()
+DOWNLOAD_DIR=""
+PREPARED_BINARY=""
+
+cleanup() {
+    local dir
+    for dir in "${CLEANUP_DIRS[@]:-}"; do
+        [[ -n "$dir" && -d "$dir" ]] && rm -rf "$dir"
+    done
+}
+trap cleanup EXIT
+
 # -- Color helpers -------------------------------------------------------------
 
 RED='\033[0;31m'
@@ -60,10 +72,13 @@ parse_args() {
             install|upgrade|uninstall|check|help)
                 ACTION="$1"; shift ;;
             -v|--version)
+                [[ $# -ge 2 ]] || die "Option '$1' requires a value."
                 VERSION="$2"; shift 2 ;;
             -f|--file)
+                [[ $# -ge 2 ]] || die "Option '$1' requires a value."
                 LOCAL_FILE="$2"; shift 2 ;;
             -r|--repo)
+                [[ $# -ge 2 ]] || die "Option '$1' requires a value."
                 REPO="$2"; shift 2 ;;
             -y|--yes)
                 YES=true; shift ;;
@@ -94,7 +109,7 @@ Actions:
   help      Print this help message
 
 Options:
-  -v, --version VERSION   Install a specific version (e.g. v0.1.0)
+  -v, --version VERSION   Install a specific version (e.g. v0.2.1)
   -f, --file PATH         Install from a local archive (.tar.gz) or binary
   -r, --repo OWNER/REPO   GitHub repository (default: waterlens/ssconv)
   -y, --yes               Skip confirmation prompts
@@ -112,7 +127,7 @@ Examples:
   bash install.sh
 
   # Install specific version
-  bash install.sh install -v v0.2.0
+  bash install.sh install -v v0.2.1
 
   # Install from local archive
   bash install.sh install -f ./ssconv-linux-amd64.tar.gz
@@ -142,8 +157,8 @@ detect_platform() {
     arch="$(uname -m)"
     case "$arch" in
         x86_64|amd64)   arch="amd64" ;;
-        aarch64|arm64)   arch="arm64" ;;
-        *)               die "Unsupported architecture: $arch" ;;
+        aarch64|arm64)  arch="arm64" ;;
+        *)              die "Unsupported architecture: $arch" ;;
     esac
 
     PLATFORM="${os}"
@@ -173,19 +188,71 @@ normalize_version() {
     echo "${1#v}"
 }
 
+# -- Checksum verification -----------------------------------------------------
+
+compute_sha256() {
+    local file="$1"
+    if command -v sha256sum &>/dev/null; then
+        sha256sum "$file" | awk '{print tolower($1)}'
+    elif command -v shasum &>/dev/null; then
+        shasum -a 256 "$file" | awk '{print tolower($1)}'
+    else
+        die "Neither sha256sum nor shasum is installed; cannot verify artifact checksum."
+    fi
+}
+
+verify_checksum() {
+    local archive="$1"
+    local checksums_file="$2"
+    local artifact_name="$3"
+
+    local expected actual
+    expected="$(awk -v name="$artifact_name" '
+        {
+            f = $2
+            sub(/^\*/, "", f)
+            sub(/^\.\//, "", f)
+            if (f == name) {
+                print tolower($1)
+                exit
+            }
+        }
+    ' "$checksums_file")"
+
+    if [[ -z "$expected" || ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+        die "Could not find a valid SHA-256 entry for '${artifact_name}' in checksums.txt."
+    fi
+
+    actual="$(compute_sha256 "$archive")"
+    if [[ "$actual" != "$expected" ]]; then
+        die "Checksum mismatch for ${artifact_name}! Expected ${expected}, got ${actual}."
+    fi
+
+    info "Checksum verified (${artifact_name})."
+}
+
 # -- Download ------------------------------------------------------------------
 
 download_artifact() {
     local version="$1"
-    local url="https://github.com/${REPO}/releases/download/${version}/${ARTIFACT_NAME}"
+    local base_url="https://github.com/${REPO}/releases/download/${version}"
+    local artifact_url="${base_url}/${ARTIFACT_NAME}"
+    local checksums_url="${base_url}/checksums.txt"
     local tmpdir
     tmpdir="$(mktemp -d)"
+    CLEANUP_DIRS+=("$tmpdir")
 
     info "Downloading ${ARTIFACT_NAME} (${version})..."
-    if ! curl -fSL -o "${tmpdir}/${ARTIFACT_NAME}" "$url"; then
-        rm -rf "$tmpdir"
+    if ! curl -fSL -o "${tmpdir}/${ARTIFACT_NAME}" "$artifact_url"; then
         die "Download failed. Check that version '${version}' exists and has artifact '${ARTIFACT_NAME}'."
     fi
+
+    info "Downloading checksums.txt (${version})..."
+    if ! curl -fSL -o "${tmpdir}/checksums.txt" "$checksums_url"; then
+        die "Failed to download checksums.txt for version '${version}'. Refusing to install unverified artifact."
+    fi
+
+    verify_checksum "${tmpdir}/${ARTIFACT_NAME}" "${tmpdir}/checksums.txt" "${ARTIFACT_NAME}"
 
     DOWNLOAD_DIR="$tmpdir"
 }
@@ -196,12 +263,20 @@ prepare_binary() {
     local source="$1"
     local tmpdir
     tmpdir="$(mktemp -d)"
+    CLEANUP_DIRS+=("$tmpdir")
 
     if [[ "$source" == *.tar.gz || "$source" == *.tgz ]]; then
+        local entry
+        while IFS= read -r entry; do
+            case "$entry" in
+                ssconv|./ssconv) ;;
+                *) die "Unexpected entry '${entry}' in archive '${source}'; refusing to extract." ;;
+            esac
+        done < <(tar -tzf "$source")
+
         tar xzf "$source" -C "$tmpdir"
-        if [[ ! -f "${tmpdir}/ssconv" ]]; then
-            rm -rf "$tmpdir"
-            die "Archive does not contain an 'ssconv' binary."
+        if [[ ! -f "${tmpdir}/ssconv" || -L "${tmpdir}/ssconv" ]]; then
+            die "Archive does not contain a valid regular 'ssconv' binary."
         fi
         PREPARED_BINARY="${tmpdir}/ssconv"
     elif [[ -f "$source" ]]; then
@@ -212,15 +287,17 @@ prepare_binary() {
         die "File not found: $source"
     fi
 
-    chmod +x "$PREPARED_BINARY"
+    chmod 0755 "$PREPARED_BINARY"
 }
 
 # -- Install binary ------------------------------------------------------------
 
 install_binary() {
     local src="$1"
+    local staging="${BINARY}.tmp.$$"
     info "Installing binary to ${BINARY}..."
-    install -m 0755 "$src" "$BINARY"
+    install -m 0755 "$src" "$staging"
+    mv -f "$staging" "$BINARY"
 }
 
 # -- systemd setup -------------------------------------------------------------
@@ -312,7 +389,14 @@ confirm() {
         return 0
     fi
     local msg="${1:-Continue?}"
-    read -rp "$(echo -e "${CYAN}${msg} [y/N]${NC} ")" answer
+    local answer=""
+    if [[ -t 0 ]]; then
+        read -rp "$(echo -e "${CYAN}${msg} [y/N]${NC} ")" answer || return 1
+    elif [[ -r /dev/tty ]]; then
+        read -rp "$(echo -e "${CYAN}${msg} [y/N]${NC} ")" answer </dev/tty || return 1
+    else
+        die "Cannot prompt for confirmation without a TTY. Re-run with -y / --yes to proceed non-interactively."
+    fi
     [[ "$answer" =~ ^[Yy]$ ]]
 }
 
@@ -351,10 +435,6 @@ do_install() {
     install_binary "$PREPARED_BINARY"
     install_systemd
 
-    # Cleanup temp files
-    [[ -n "${DOWNLOAD_DIR:-}" ]] && rm -rf "$DOWNLOAD_DIR"
-    [[ -n "${PREPARED_BINARY:-}" ]] && rm -f "$PREPARED_BINARY"
-
     echo ""
     info "ssconv installed successfully!"
     local ver
@@ -381,7 +461,6 @@ do_upgrade() {
         info "Upgrading from local file: ${LOCAL_FILE}"
         prepare_binary "$LOCAL_FILE"
         install_binary "$PREPARED_BINARY"
-        [[ -n "${PREPARED_BINARY:-}" ]] && rm -f "$PREPARED_BINARY"
     else
         if [[ -z "$VERSION" ]]; then
             VERSION="$(latest_version)"
@@ -403,8 +482,6 @@ do_upgrade() {
         download_artifact "$VERSION"
         prepare_binary "${DOWNLOAD_DIR}/${ARTIFACT_NAME}"
         install_binary "$PREPARED_BINARY"
-        [[ -n "${DOWNLOAD_DIR:-}" ]] && rm -rf "$DOWNLOAD_DIR"
-        [[ -n "${PREPARED_BINARY:-}" ]] && rm -f "$PREPARED_BINARY"
     fi
 
     # Reinstall unit file (may have changed between versions)

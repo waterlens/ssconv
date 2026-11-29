@@ -18,9 +18,9 @@ pub fn parse_subscription(content: &str) -> Result<Vec<ProxyNode>> {
         return Ok(nodes);
     }
 
-    // Try base64 decode
-    if let Ok(decoded) = STANDARD.decode(trimmed.replace(['\n', '\r'], "").as_bytes())
-        && let Ok(text) = String::from_utf8(decoded)
+    // Try base64 decode (supports standard, unpadded, and URL-safe base64)
+    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Ok(text) = decode_base64_flexible(&compact)
         && text.contains("://")
     {
         return parse_link_list(&text);
@@ -55,6 +55,11 @@ fn parse_yaml_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
     let map = value.as_mapping()?;
     let name = yaml_str(map, "name")?.to_string();
     let proxy_type = yaml_str(map, "type")?;
+    if map.contains_key(serde_yaml::Value::String("port".into()))
+        && yaml_port(map, "port").is_none()
+    {
+        return None;
+    }
     let protocol = parse_typed_yaml_proxy(proxy_type, map)
         .unwrap_or_else(|| parse_known_proxy_protocol(proxy_type, map));
 
@@ -95,7 +100,7 @@ fn parse_known_proxy_protocol(proxy_type: &str, map: &serde_yaml::Mapping) -> Pr
 
 fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option<ProxyProtocol> {
     let server = yaml_str(map, "server")?.to_string();
-    let port = yaml_u64(map, "port")? as u16;
+    let port = yaml_port(map, "port")?;
 
     let get_str = |key: &str| yaml_str(map, key).map(|s| s.to_string());
     let get_bool = |key: &str| yaml_bool(map, key);
@@ -110,14 +115,16 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
             cipher: get_str("cipher").unwrap_or_else(|| "aes-256-gcm".into()),
             password: get_str("password")?,
             plugin: get_str("plugin"),
-            plugin_opts: get_str("plugin-opts"),
+            plugin_opts: parse_yaml_plugin_opts(map),
             udp: get_bool("udp"),
         })),
         "vmess" => Some(ProxyProtocol::Vmess(VmessConfig {
             server,
             port,
             uuid: get_str("uuid")?,
-            alter_id: yaml_u64(map, "alterId").unwrap_or(0) as u32,
+            alter_id: yaml_u64(map, "alterId")
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0),
             cipher: get_str("cipher").unwrap_or_else(|| "auto".into()),
             network: get_str("network").unwrap_or_else(|| "tcp".into()),
             tls: get_bool("tls").unwrap_or(false),
@@ -247,6 +254,33 @@ fn yaml_bool(map: &serde_yaml::Mapping, key: &str) -> Option<bool> {
 
 fn yaml_u64(map: &serde_yaml::Mapping, key: &str) -> Option<u64> {
     map.get(serde_yaml::Value::String(key.into()))?.as_u64()
+}
+
+fn yaml_port(map: &serde_yaml::Mapping, key: &str) -> Option<u16> {
+    yaml_u64(map, key)
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&p| p > 0)
+}
+
+fn parse_yaml_plugin_opts(
+    map: &serde_yaml::Mapping,
+) -> Option<BTreeMap<String, serde_json::Value>> {
+    let v = map.get(serde_yaml::Value::String("plugin-opts".into()))?;
+    if let Some(m) = v.as_mapping() {
+        let mut opts = BTreeMap::new();
+        for (k, val) in m {
+            if let Some(k) = k.as_str()
+                && let Ok(json_val) = serde_json::to_value(val)
+            {
+                opts.insert(k.to_string(), json_val);
+            }
+        }
+        return if opts.is_empty() { None } else { Some(opts) };
+    }
+    if let Some(s) = v.as_str() {
+        return parse_semicolon_plugin_opts(s, false);
+    }
+    None
 }
 
 fn parse_yaml_ws_opts(map: &serde_yaml::Mapping) -> Option<WsOpts> {
@@ -384,11 +418,9 @@ pub fn parse_proxy_link(link: &str) -> Result<ProxyNode> {
         parse_tuic_link(link)
     } else if link.starts_with("socks5://") || link.starts_with("socks://") {
         parse_socks5_link(link)
-    } else if link.starts_with("http://") && link.contains('@') {
-        // Only treat http:// as proxy link if it has userinfo (auth@host pattern),
-        // otherwise it's probably a regular URL inside a subscription
-        parse_http_proxy_link(link)
-    } else if link.starts_with("https://") && link.contains('@') {
+    } else if is_http_proxy_link(link) {
+        // Only treat http(s):// as a proxy link if the authority has userinfo
+        // (auth@host:port) with no subscription path or query string.
         parse_http_proxy_link(link)
     } else {
         Err(SsconvError::InvalidProxyLink(format!(
@@ -396,6 +428,26 @@ pub fn parse_proxy_link(link: &str) -> Result<ProxyNode> {
             link.split("://").next().unwrap_or("unknown")
         )))
     }
+}
+
+fn is_http_proxy_link(link: &str) -> bool {
+    let rest = if let Some(r) = link.strip_prefix("http://") {
+        r
+    } else if let Some(r) = link.strip_prefix("https://") {
+        r
+    } else {
+        return false;
+    };
+    let (main, _fragment) = split_fragment(rest);
+    let (host_and_path, query) = split_query(main);
+    if !query.is_empty() {
+        return false;
+    }
+    let (authority, path) = match host_and_path.find('/') {
+        Some(pos) => (&host_and_path[..pos], &host_and_path[pos..]),
+        None => (host_and_path, ""),
+    };
+    authority.contains('@') && (path.is_empty() || path == "/")
 }
 
 // ===========================================================================
@@ -410,18 +462,14 @@ pub fn parse_proxy_link(link: &str) -> Result<ProxyNode> {
 fn parse_ss_link(link: &str) -> Result<ProxyNode> {
     let rest = &link[5..]; // strip "ss://"
 
-    // Split fragment (name)
+    // Split fragment (name), then query before searching for '@'
     let (main, fragment) = split_fragment(rest);
+    let (authority_and_path, query) = split_query(main);
 
-    // SIP002 format: base64(method:password)@host:port
+    // SIP002 format: base64(method:password)@host:port[/][?plugin=...]
     // Legacy format: base64(method:password@host:port)
-    if let Some(at_pos) = main.rfind('@') {
-        // SIP002 format
-        let userinfo = &main[..at_pos];
-        let server_part = &main[at_pos + 1..];
-
-        // Strip query params if present (plugin info)
-        let (server_part, query) = split_query(server_part);
+    if let Some((userinfo, server_part)) = authority_and_path.rsplit_once('@') {
+        let host_port = strip_uri_path(server_part);
 
         let decoded = decode_base64_flexible(userinfo)
             .map_err(|e| SsconvError::InvalidProxyLink(format!("ss base64 decode: {e}")))?;
@@ -432,12 +480,11 @@ fn parse_ss_link(link: &str) -> Result<ProxyNode> {
             .split_once(':')
             .ok_or_else(|| SsconvError::InvalidProxyLink("ss: no method:password".into()))?;
 
-        let (server, port) = parse_host_port(server_part)?;
+        let (server, port) = parse_host_port(host_port)?;
 
-        // Parse plugin from query params if present
+        // Parse plugin and plugin-opts from SIP002 query params if present
         let params = parse_query_params(query);
-        let plugin = params.get("plugin").cloned();
-        let plugin_opts = params.get("plugin-opts").cloned();
+        let (plugin, plugin_opts) = parse_ss_plugin(&params);
 
         Ok(ProxyNode {
             name: fragment.unwrap_or_else(|| format!("{server}:{port}")),
@@ -453,7 +500,7 @@ fn parse_ss_link(link: &str) -> Result<ProxyNode> {
         })
     } else {
         // Legacy format: base64(method:password@host:port)
-        let decoded = decode_base64_flexible(main)
+        let decoded = decode_base64_flexible(authority_and_path)
             .map_err(|e| SsconvError::InvalidProxyLink(format!("ss legacy base64: {e}")))?;
         let (method_pass, server_port) = decoded
             .rsplit_once('@')
@@ -461,7 +508,7 @@ fn parse_ss_link(link: &str) -> Result<ProxyNode> {
         let (method, password) = method_pass
             .split_once(':')
             .ok_or_else(|| SsconvError::InvalidProxyLink("ss legacy: no method:password".into()))?;
-        let (server, port) = parse_host_port(server_port)?;
+        let (server, port) = parse_host_port(strip_uri_path(server_port))?;
 
         Ok(ProxyNode {
             name: fragment.unwrap_or_else(|| format!("{server}:{port}")),
@@ -478,6 +525,77 @@ fn parse_ss_link(link: &str) -> Result<ProxyNode> {
     }
 }
 
+fn parse_ss_plugin(
+    params: &BTreeMap<String, String>,
+) -> (Option<String>, Option<BTreeMap<String, serde_json::Value>>) {
+    let Some(raw_plugin) = params.get("plugin").filter(|s| !s.is_empty()) else {
+        return (None, None);
+    };
+
+    let (raw_name, inline_opts) = match raw_plugin.split_once(';') {
+        Some((name, rest)) => (name.trim(), Some(rest)),
+        None => (raw_plugin.trim(), None),
+    };
+    if raw_name.is_empty() {
+        return (None, None);
+    }
+
+    let is_simple_obfs = matches!(raw_name, "obfs-local" | "simple-obfs");
+    let plugin_name = if is_simple_obfs {
+        "obfs".to_string()
+    } else {
+        raw_name.to_string()
+    };
+
+    let opts = inline_opts
+        .and_then(|s| parse_semicolon_plugin_opts(s, is_simple_obfs))
+        .or_else(|| {
+            params
+                .get("plugin-opts")
+                .and_then(|s| parse_semicolon_plugin_opts(s, is_simple_obfs))
+        });
+
+    (Some(plugin_name), opts)
+}
+
+fn parse_semicolon_plugin_opts(
+    raw: &str,
+    normalize_obfs: bool,
+) -> Option<BTreeMap<String, serde_json::Value>> {
+    let mut opts = BTreeMap::new();
+    for item in raw.split(';') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = item.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            if k.is_empty() {
+                continue;
+            }
+            let key = if normalize_obfs {
+                match k {
+                    "obfs" => "mode",
+                    "obfs-host" => "host",
+                    other => other,
+                }
+            } else {
+                k
+            };
+            let val = match v {
+                "true" => serde_json::Value::Bool(true),
+                "false" => serde_json::Value::Bool(false),
+                _ => serde_json::Value::String(v.to_string()),
+            };
+            opts.insert(key.to_string(), val);
+        } else {
+            opts.insert(item.to_string(), serde_json::Value::Bool(true));
+        }
+    }
+    if opts.is_empty() { None } else { Some(opts) }
+}
+
 // ===========================================================================
 // VMess
 // ===========================================================================
@@ -492,14 +610,10 @@ fn parse_vmess_link(link: &str) -> Result<ProxyNode> {
     let get = |key: &str| {
         json.get(key)
             .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
     };
-    let get_or = |key: &str, def: &str| {
-        json.get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or(def)
-            .to_string()
-    };
+    let get_or = |key: &str, def: &str| get(key).unwrap_or_else(|| def.to_string());
 
     let server = get("add").ok_or_else(|| SsconvError::InvalidProxyLink("vmess: no add".into()))?;
     let port: u16 = parse_json_port(&json, "port")?;
@@ -507,7 +621,9 @@ fn parse_vmess_link(link: &str) -> Result<ProxyNode> {
     let name = get("ps").unwrap_or_else(|| format!("{server}:{port}"));
 
     let alter_id: u32 = match json.get("aid") {
-        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0) as u32,
+        Some(serde_json::Value::Number(n)) => {
+            n.as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(0)
+        }
         Some(serde_json::Value::String(s)) => s.parse().unwrap_or(0),
         _ => 0,
     };
@@ -523,7 +639,11 @@ fn parse_vmess_link(link: &str) -> Result<ProxyNode> {
             m.insert("Host".to_string(), h);
             m
         });
-        Some(WsOpts { path, headers })
+        if path.is_none() && headers.is_none() {
+            None
+        } else {
+            Some(WsOpts { path, headers })
+        }
     } else {
         None
     };
@@ -536,7 +656,7 @@ fn parse_vmess_link(link: &str) -> Result<ProxyNode> {
         None
     };
 
-    let sni = get("sni").or_else(|| get("host"));
+    let servername = get("sni").or_else(|| get("host"));
 
     Ok(ProxyNode {
         name,
@@ -548,8 +668,8 @@ fn parse_vmess_link(link: &str) -> Result<ProxyNode> {
             cipher: get_or("scy", "auto"),
             network,
             tls,
-            sni: if tls { sni } else { None },
-            servername: None,
+            sni: None,
+            servername: if tls { servername } else { None },
             ws_opts,
             grpc_opts,
             skip_cert_verify: None,
@@ -565,13 +685,14 @@ fn parse_vmess_link(link: &str) -> Result<ProxyNode> {
 fn parse_trojan_link(link: &str) -> Result<ProxyNode> {
     let rest = &link[9..]; // strip "trojan://"
     let (main, fragment) = split_fragment(rest);
+    let (authority_and_path, query) = split_query(main);
 
-    let (userinfo, server_part) = main
-        .split_once('@')
+    let (userinfo, server_part) = authority_and_path
+        .rsplit_once('@')
         .ok_or_else(|| SsconvError::InvalidProxyLink("trojan: no @".into()))?;
 
     let password = url_decode(userinfo);
-    let (host_port, query) = split_query(server_part);
+    let host_port = strip_uri_path(server_part);
     let (server, port) = parse_host_port(host_port)?;
 
     let params = parse_query_params(query);
@@ -628,13 +749,14 @@ fn parse_trojan_link(link: &str) -> Result<ProxyNode> {
 fn parse_vless_link(link: &str) -> Result<ProxyNode> {
     let rest = &link[8..]; // strip "vless://"
     let (main, fragment) = split_fragment(rest);
+    let (authority_and_path, query) = split_query(main);
 
-    let (uuid, server_part) = main
-        .split_once('@')
+    let (uuid, server_part) = authority_and_path
+        .rsplit_once('@')
         .ok_or_else(|| SsconvError::InvalidProxyLink("vless: no @".into()))?;
     let uuid = url_decode(uuid);
 
-    let (host_port, query) = split_query(server_part);
+    let host_port = strip_uri_path(server_part);
     let (server, port) = parse_host_port(host_port)?;
 
     let params = parse_query_params(query);
@@ -752,12 +874,21 @@ fn parse_vless_link(link: &str) -> Result<ProxyNode> {
         .cloned();
 
     // ECH (Encrypted Client Hello)
-    let ech = if params.contains_key("ech") {
-        Some(param_is_true(&params, "ech"))
+    let mut ech_config = params.get("ech-config").filter(|s| !s.is_empty()).cloned();
+    let ech = if let Some(val) = params.get("ech") {
+        match val.as_str() {
+            "1" | "true" => Some(true),
+            "0" | "false" | "" => Some(false),
+            other => {
+                if ech_config.is_none() {
+                    ech_config = Some(other.to_string());
+                }
+                Some(true)
+            }
+        }
     } else {
         None
     };
-    let ech_config = params.get("ech-config").cloned();
 
     // Map transport to Mihomo network name.
     // - "http" as transport type means H2; but if headerType=http on TCP,
@@ -895,19 +1026,19 @@ fn parse_anytls_link(link: &str) -> Result<ProxyNode> {
         .strip_prefix("anytls://")
         .ok_or_else(|| SsconvError::InvalidProxyLink("anytls: bad scheme".into()))?;
     let (main, fragment) = split_fragment(rest);
-    let (userinfo, server_part) = main
-        .split_once('@')
+    let (authority_and_path, query) = split_query(main);
+    let (userinfo, server_part) = authority_and_path
+        .rsplit_once('@')
         .ok_or_else(|| SsconvError::InvalidProxyLink("anytls: no @".into()))?;
     let password = url_decode(userinfo);
-    let (host_part, query) = split_query(server_part);
-    let host_port = strip_uri_path(host_part);
+    let host_port = strip_uri_path(server_part);
     let (server, port) = parse_host_port_default(host_port, 443)?;
     let params = parse_query_params(query);
     let name = fragment.unwrap_or_else(|| format!("{server}:{port}"));
 
     let mut map = base_proxy_link_map(&name, "anytls", &server, port);
-    insert_yaml_str(&mut map, "password", &password);
     copy_query_params_to_yaml(&mut map, &params);
+    insert_yaml_str(&mut map, "password", &password);
     if let Some(v) = params.get("insecure") {
         insert_yaml_bool(&mut map, "skip-cert-verify", parse_bool_literal(v));
         map.remove(serde_yaml::Value::String("insecure".into()));
@@ -999,13 +1130,14 @@ fn parse_hysteria2_link(link: &str) -> Result<ProxyNode> {
     };
 
     let (main, fragment) = split_fragment(rest);
+    let (authority_and_path, query) = split_query(main);
 
-    let (userinfo, server_part) = if let Some((userinfo, server_part)) = main.split_once('@') {
-        (Some(url_decode(userinfo)), server_part)
-    } else {
-        (None, main)
-    };
-    let (host_part, query) = split_query(server_part);
+    let (userinfo, host_part) =
+        if let Some((userinfo, server_part)) = authority_and_path.rsplit_once('@') {
+            (Some(url_decode(userinfo)), server_part)
+        } else {
+            (None, authority_and_path)
+        };
     let host_port = strip_uri_path(host_part);
     let (server, port, ports) = parse_hysteria2_host_ports(host_port)?;
     let params = parse_query_params(query);
@@ -1023,7 +1155,7 @@ fn parse_hysteria2_link(link: &str) -> Result<ProxyNode> {
     });
 
     let mut map = base_proxy_link_map(&name, "hysteria2", &server, port);
-    copy_query_params_to_yaml_dynamic(&mut map, &params);
+    copy_hysteria2_query_params_to_yaml(&mut map, &params);
     if let Some(ports) = ports {
         insert_yaml_str(&mut map, "ports", &ports);
     }
@@ -1045,9 +1177,10 @@ fn parse_hysteria2_link(link: &str) -> Result<ProxyNode> {
 fn parse_tuic_link(link: &str) -> Result<ProxyNode> {
     let rest = &link[7..]; // strip "tuic://"
     let (main, fragment) = split_fragment(rest);
+    let (authority_and_path, query) = split_query(main);
 
-    let (userinfo, server_part) = main
-        .split_once('@')
+    let (userinfo, server_part) = authority_and_path
+        .rsplit_once('@')
         .ok_or_else(|| SsconvError::InvalidProxyLink("tuic: no @".into()))?;
 
     // userinfo = uuid:password
@@ -1057,7 +1190,7 @@ fn parse_tuic_link(link: &str) -> Result<ProxyNode> {
     let uuid = url_decode(uuid);
     let password = url_decode(password);
 
-    let (host_port, query) = split_query(server_part);
+    let host_port = strip_uri_path(server_part);
     let (server, port) = parse_host_port(host_port)?;
 
     let params = parse_query_params(query);
@@ -1128,18 +1261,20 @@ fn parse_socks5_link(link: &str) -> Result<ProxyNode> {
     };
 
     let (main, fragment) = split_fragment(rest);
-    let (username, password, host_port) = if let Some((userinfo, hp)) = main.split_once('@') {
-        let (u, p) = if let Some((u, p)) = userinfo.split_once(':') {
-            (Some(url_decode(u)), Some(url_decode(p)))
+    let (authority_and_path, _query) = split_query(main);
+    let (username, password, host_part) =
+        if let Some((userinfo, hp)) = authority_and_path.rsplit_once('@') {
+            let (u, p) = if let Some((u, p)) = userinfo.split_once(':') {
+                (Some(url_decode(u)), Some(url_decode(p)))
+            } else {
+                (Some(url_decode(userinfo)), None)
+            };
+            (u, p, hp)
         } else {
-            (Some(url_decode(userinfo)), None)
+            (None, None, authority_and_path)
         };
-        (u, p, hp)
-    } else {
-        (None, None, main)
-    };
 
-    let (host_port, _query) = split_query(host_port);
+    let host_port = strip_uri_path(host_part);
     let (server, port) = parse_host_port(host_port)?;
 
     Ok(ProxyNode {
@@ -1172,18 +1307,20 @@ fn parse_http_proxy_link(link: &str) -> Result<ProxyNode> {
     };
 
     let (main, fragment) = split_fragment(rest);
-    let (username, password, host_port) = if let Some((userinfo, hp)) = main.split_once('@') {
-        let (u, p) = if let Some((u, p)) = userinfo.split_once(':') {
-            (Some(url_decode(u)), Some(url_decode(p)))
+    let (authority_and_path, _query) = split_query(main);
+    let (username, password, host_part) =
+        if let Some((userinfo, hp)) = authority_and_path.rsplit_once('@') {
+            let (u, p) = if let Some((u, p)) = userinfo.split_once(':') {
+                (Some(url_decode(u)), Some(url_decode(p)))
+            } else {
+                (Some(url_decode(userinfo)), None)
+            };
+            (u, p, hp)
         } else {
-            (Some(url_decode(userinfo)), None)
+            (None, None, authority_and_path)
         };
-        (u, p, hp)
-    } else {
-        (None, None, main)
-    };
 
-    let (host_port, _query) = split_query(host_port);
+    let host_port = strip_uri_path(host_part);
     let (server, port) = parse_host_port(host_port)?;
 
     Ok(ProxyNode {
@@ -1241,18 +1378,47 @@ fn insert_yaml_number(map: &mut serde_yaml::Mapping, key: &str, value: u64) {
 
 fn copy_query_params_to_yaml(map: &mut serde_yaml::Mapping, params: &BTreeMap<String, String>) {
     for (key, value) in params {
+        if matches!(key.as_str(), "name" | "type" | "server" | "port") {
+            continue;
+        }
         let yaml_value = query_param_to_yaml_value(key, value);
         map.insert(serde_yaml::Value::String(key.clone()), yaml_value);
     }
 }
 
-fn copy_query_params_to_yaml_dynamic(
+fn copy_hysteria2_query_params_to_yaml(
     map: &mut serde_yaml::Mapping,
     params: &BTreeMap<String, String>,
 ) {
     for (key, value) in params {
-        let yaml_value = dynamic_query_param_to_yaml_value(value);
-        map.insert(serde_yaml::Value::String(key.clone()), yaml_value);
+        match key.as_str() {
+            "name" | "type" | "server" | "port" | "ports" => continue,
+            "insecure" | "allowInsecure" | "skip-cert-verify" => {
+                insert_yaml_bool(map, "skip-cert-verify", parse_bool_literal(value));
+            }
+            "alpn" => {
+                let items: Vec<serde_yaml::Value> = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| serde_yaml::Value::String(s.to_string()))
+                    .collect();
+                if !items.is_empty() {
+                    map.insert(
+                        serde_yaml::Value::String("alpn".into()),
+                        serde_yaml::Value::Sequence(items),
+                    );
+                }
+            }
+            "password" | "auth" | "obfs" | "obfs-password" | "sni" | "pinSHA256"
+            | "fingerprint" | "up" | "down" | "ca" | "ca-str" => {
+                insert_yaml_str(map, key, value);
+            }
+            _ => {
+                let yaml_value = dynamic_query_param_to_yaml_value(value);
+                map.insert(serde_yaml::Value::String(key.clone()), yaml_value);
+            }
+        }
     }
 }
 
@@ -1271,15 +1437,17 @@ fn dynamic_query_param_to_yaml_value(value: &str) -> serde_yaml::Value {
 }
 
 fn query_param_to_yaml_value(key: &str, value: &str) -> serde_yaml::Value {
-    if matches!(
-        key,
-        "alpn" | "dns" | "network" | "stun-servers" | "allowed-ips" | "host"
-    ) && value.contains(',')
+    if key == "alpn"
+        || (matches!(
+            key,
+            "dns" | "network" | "stun-servers" | "allowed-ips" | "host"
+        ) && value.contains(','))
     {
         return serde_yaml::Value::Sequence(
             value
                 .split(',')
                 .map(|s| serde_yaml::Value::String(s.trim().to_string()))
+                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
                 .collect(),
         );
     }
@@ -1351,6 +1519,10 @@ fn parse_hysteria2_host_ports(s: &str) -> Result<(String, u16, Option<String>)> 
         return Ok((host.to_string(), port, ports));
     }
 
+    if s.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Ok((s.to_string(), 443, None));
+    }
+
     if let Some((host, port_spec)) = s.rsplit_once(':') {
         if host.is_empty() {
             return Err(SsconvError::InvalidProxyLink("hy2: empty host".into()));
@@ -1404,8 +1576,13 @@ fn parse_hysteria2_port_spec(port_spec: &str) -> Result<(u16, Option<String>)> {
 }
 
 fn parse_u16_port(s: &str) -> Result<u16> {
-    s.parse()
-        .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {s}")))
+    let port: u16 = s
+        .parse()
+        .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {s}")))?;
+    if port == 0 {
+        return Err(SsconvError::InvalidProxyLink("bad port: 0".into()));
+    }
+    Ok(port)
 }
 
 fn split_fragment(s: &str) -> (&str, Option<String>) {
@@ -1430,17 +1607,16 @@ fn parse_host_port(s: &str) -> Result<(String, u16)> {
         let host = &s[1..bracket_end];
         let port_str = &s[bracket_end + 1..];
         let port_str = port_str.strip_prefix(':').unwrap_or(port_str);
-        let port: u16 = port_str
-            .parse()
-            .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {port_str}")))?;
+        let port = parse_u16_port(port_str)?;
         return Ok((host.to_string(), port));
     }
     let (host, port_str) = s
         .rsplit_once(':')
         .ok_or_else(|| SsconvError::InvalidProxyLink(format!("no port in: {s}")))?;
-    let port: u16 = port_str
-        .parse()
-        .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {port_str}")))?;
+    if host.is_empty() {
+        return Err(SsconvError::InvalidProxyLink(format!("empty host in: {s}")));
+    }
+    let port = parse_u16_port(port_str)?;
     Ok((host.to_string(), port))
 }
 
@@ -1451,17 +1627,16 @@ fn parse_host_port_default(s: &str, default_port: u16) -> Result<(String, u16)> 
         let host = &s[1..bracket_end];
         let port_str = &s[bracket_end + 1..];
         if let Some(port_str) = port_str.strip_prefix(':') {
-            let port: u16 = port_str
-                .parse()
-                .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {port_str}")))?;
+            let port = parse_u16_port(port_str)?;
             return Ok((host.to_string(), port));
         }
         return Ok((host.to_string(), default_port));
     }
+    if s.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Ok((s.to_string(), default_port));
+    }
     if let Some((host, port_str)) = s.rsplit_once(':') {
-        let port: u16 = port_str
-            .parse()
-            .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {port_str}")))?;
+        let port = parse_u16_port(port_str)?;
         Ok((host.to_string(), port))
     } else {
         Ok((s.to_string(), default_port))
@@ -1498,10 +1673,8 @@ fn decode_base64_flexible(input: &str) -> std::result::Result<String, String> {
     {
         return Ok(s);
     }
-    Err(format!(
-        "failed to decode base64: {}",
-        &input[..input.len().min(32)]
-    ))
+    let preview: String = input.chars().take(32).collect();
+    Err(format!("failed to decode base64: {preview}"))
 }
 
 fn url_decode(s: &str) -> String {
@@ -1531,8 +1704,8 @@ fn param_is_true(params: &BTreeMap<String, String>, key: &str) -> bool {
 }
 
 fn build_ws_opts(params: &BTreeMap<String, String>) -> Option<WsOpts> {
-    let path = params.get("path").cloned();
-    let host = params.get("host").cloned();
+    let path = params.get("path").filter(|s| !s.is_empty()).cloned();
+    let host = params.get("host").filter(|s| !s.is_empty()).cloned();
     let headers = host.map(|h| {
         let mut m = BTreeMap::new();
         m.insert("Host".to_string(), h);
@@ -1549,10 +1722,12 @@ fn parse_json_port(json: &serde_json::Value, key: &str) -> Result<u16> {
         .get(key)
         .ok_or_else(|| SsconvError::InvalidProxyLink(format!("missing {key}")))?;
     match val {
-        serde_json::Value::Number(n) => Ok(n.as_u64().unwrap_or(0) as u16),
-        serde_json::Value::String(s) => s
-            .parse()
-            .map_err(|_| SsconvError::InvalidProxyLink(format!("bad {key}: {s}"))),
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0)
+            .ok_or_else(|| SsconvError::InvalidProxyLink(format!("bad {key}: {n}"))),
+        serde_json::Value::String(s) => parse_u16_port(s.trim()),
         _ => Err(SsconvError::InvalidProxyLink(format!("bad {key} type"))),
     }
 }
@@ -1870,7 +2045,10 @@ mod tests {
                 assert_eq!(yaml_str(value, "sni"), Some("hy2.example.com"));
                 assert_eq!(yaml_str(value, "obfs"), Some("salamander"));
                 assert_eq!(yaml_str(value, "obfs-password"), Some("obfspass"));
-                assert_eq!(yaml_str(value, "alpn"), Some("h3"));
+                assert_eq!(
+                    parse_yaml_string_seq(value, "alpn"),
+                    Some(vec!["h3".to_string()])
+                );
             }
             _ => panic!("expected raw hysteria2 mapping"),
         }
@@ -1989,5 +2167,198 @@ mod tests {
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[0].name, "S1");
         assert_eq!(nodes[1].name, "S2");
+    }
+
+    #[test]
+    fn test_decode_base64_flexible_utf8_no_panic() {
+        // Multi-byte UTF-8 characters spanning byte offset 32 must not panic when decoding fails.
+        let multibyte = "你好世界".repeat(12); // 144 bytes, 3 bytes per char; byte 32 is mid-char
+        let err = decode_base64_flexible(&multibyte).unwrap_err();
+        assert!(err.contains("base64"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_parse_unpadded_and_urlsafe_base64_subscription() {
+        let links = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@server1.com:8388#S1\n";
+        let unpadded = URL_SAFE_NO_PAD.encode(links.as_bytes());
+        let wrapped = format!("{}\n{}", &unpadded[..10], &unpadded[10..]);
+        let nodes = parse_subscription(&wrapped).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "S1");
+    }
+
+    #[test]
+    fn test_trailing_slash_across_uri_parsers() {
+        assert!(parse_proxy_link("ss://YWVzLTI1Ni1nY206cGFzcw@s.example.com:8388/#SS").is_ok());
+        assert!(
+            parse_proxy_link("trojan://p@ss@t.example.com:443/?sni=t.example.com#Trojan").is_ok()
+        );
+        assert!(parse_proxy_link("vless://uuid-1@v.example.com:443/?security=tls#VLESS").is_ok());
+        assert!(parse_proxy_link("tuic://uuid-1:p@ss@tu.example.com:443/?alpn=h3#TUIC").is_ok());
+        assert!(parse_proxy_link("socks5://u:p@sk.example.com:1080/#SOCKS").is_ok());
+        assert!(parse_proxy_link("http://u:p@h.example.com:8080/#HTTP").is_ok());
+    }
+
+    #[test]
+    fn test_http_subscription_urls_not_misclassified_as_http_proxy() {
+        assert!(
+            parse_proxy_link("https://user:pass@sub.example.com/api/v1/sub?token=abc").is_err()
+        );
+        assert!(parse_proxy_link("http://user:pass@sub.example.com/sub").is_err());
+        assert!(parse_proxy_link("https://user:pass@sub.example.com/?token=123").is_err());
+    }
+
+    #[test]
+    fn test_hysteria2_query_at_sign_insecure_obfs_password_and_reserved_keys() {
+        let link = "hysteria2://pass@hy2.example.com:443/?insecure=1&obfs=salamander&obfs-password=123456&alpn=h3,h2&type=direct&server=evil.com&port=1&name=evil&note=foo@bar#HY2";
+        let node = parse_proxy_link(link).unwrap();
+        assert_eq!(node.name, "HY2");
+        let ProxyProtocol::Raw { value } = &node.protocol else {
+            panic!("expected hysteria2 raw mapping");
+        };
+        assert_eq!(
+            value.get("type").and_then(|v| v.as_str()),
+            Some("hysteria2")
+        );
+        assert_eq!(
+            value.get("server").and_then(|v| v.as_str()),
+            Some("hy2.example.com")
+        );
+        assert_eq!(value.get("port").and_then(|v| v.as_u64()), Some(443));
+        assert_eq!(
+            value.get("skip-cert-verify").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert!(value.get("insecure").is_none());
+        // Numeric obfs-password must stay a string, not integer
+        assert_eq!(
+            value.get("obfs-password").and_then(|v| v.as_str()),
+            Some("123456")
+        );
+        // alpn must be a YAML sequence
+        let alpn = value.get("alpn").and_then(|v| v.as_sequence()).unwrap();
+        assert_eq!(alpn.len(), 2);
+        assert_eq!(alpn[0].as_str(), Some("h3"));
+        assert_eq!(alpn[1].as_str(), Some("h2"));
+        assert_eq!(value.get("note").and_then(|v| v.as_str()), Some("foo@bar"));
+    }
+
+    #[test]
+    fn test_ss_sip002_plugin_and_yaml_plugin_opts() {
+        let link = "ss://YWVzLTI1Ni1nY206cGFzcw@ss.example.com:8388/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#SS-Obfs";
+        let node = parse_proxy_link(link).unwrap();
+        let ProxyProtocol::Shadowsocks(ss) = &node.protocol else {
+            panic!("expected ss");
+        };
+        assert_eq!(ss.plugin.as_deref(), Some("obfs"));
+        let opts = ss.plugin_opts.as_ref().unwrap();
+        assert_eq!(opts.get("mode").and_then(|v| v.as_str()), Some("http"));
+        assert_eq!(
+            opts.get("host").and_then(|v| v.as_str()),
+            Some("cdn.example.com")
+        );
+
+        let yaml = r#"
+proxies:
+  - name: "yaml-ss-plugin"
+    type: ss
+    server: ss.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: tls
+      host: example.com
+"#;
+        let nodes = parse_subscription(yaml).unwrap();
+        let ProxyProtocol::Shadowsocks(ss_yaml) = &nodes[0].protocol else {
+            panic!("expected ss");
+        };
+        assert_eq!(ss_yaml.plugin.as_deref(), Some("obfs"));
+        assert_eq!(
+            ss_yaml
+                .plugin_opts
+                .as_ref()
+                .unwrap()
+                .get("mode")
+                .and_then(|v| v.as_str()),
+            Some("tls")
+        );
+    }
+
+    #[test]
+    fn test_vmess_uses_servername_and_omits_empty_fields() {
+        let json = serde_json::json!({
+            "v": "2",
+            "ps": "VMess-Clean",
+            "add": "vm.example.com",
+            "port": 443,
+            "id": "uuid-1234",
+            "aid": 0,
+            "net": "ws",
+            "host": "",
+            "path": "",
+            "tls": "tls",
+            "sni": "sni.example.com"
+        });
+        let encoded = STANDARD.encode(json.to_string().as_bytes());
+        let node = parse_proxy_link(&format!("vmess://{encoded}")).unwrap();
+        let ProxyProtocol::Vmess(v) = &node.protocol else {
+            panic!("expected vmess");
+        };
+        assert!(v.sni.is_none());
+        assert_eq!(v.servername.as_deref(), Some("sni.example.com"));
+        assert!(v.ws_opts.is_none());
+    }
+
+    #[test]
+    fn test_invalid_ports_rejected_without_truncation() {
+        assert!(parse_proxy_link("ss://YWVzLTI1Ni1nY206cGFzcw@s.example.com:0#Zero").is_err());
+        assert!(parse_proxy_link("trojan://pw@t.example.com:70000#Overflow").is_err());
+
+        let vmess_bad = STANDARD.encode(
+            serde_json::json!({
+                "add": "vm.example.com",
+                "port": 70000,
+                "id": "uuid-1"
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        assert!(parse_proxy_link(&format!("vmess://{vmess_bad}")).is_err());
+
+        let yaml_bad = r#"
+proxies:
+  - name: "bad-port"
+    type: ss
+    server: ss.example.com
+    port: 70000
+    cipher: aes-256-gcm
+    password: secret
+"#;
+        assert!(parse_subscription(yaml_bad).is_err());
+    }
+
+    #[test]
+    fn test_vless_ech_base64_and_unbracketed_ipv6() {
+        let link = "vless://uuid-ech@ech.example.com:443?security=tls&ech=AEX%2BBQB%3D#ECH";
+        let node = parse_proxy_link(link).unwrap();
+        let ProxyProtocol::Vless(v) = &node.protocol else {
+            panic!("expected vless");
+        };
+        assert_eq!(v.ech, Some(true));
+        assert_eq!(v.ech_config.as_deref(), Some("AEX+BQB="));
+
+        let hy2_ipv6 = "hysteria2://pw@2001:db8::1#V6";
+        let node = parse_proxy_link(hy2_ipv6).unwrap();
+        let ProxyProtocol::Raw { value } = &node.protocol else {
+            panic!("expected hysteria2 raw mapping");
+        };
+        assert_eq!(
+            value.get("server").and_then(|v| v.as_str()),
+            Some("2001:db8::1")
+        );
+        assert_eq!(value.get("port").and_then(|v| v.as_u64()), Some(443));
     }
 }

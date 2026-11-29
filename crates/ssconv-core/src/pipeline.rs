@@ -1,4 +1,4 @@
-use crate::error::Result;
+use crate::error::{Result, SsconvError};
 use crate::generator;
 use crate::model::*;
 use crate::parser;
@@ -40,27 +40,39 @@ pub fn convert(input: PipelineInput) -> Result<String> {
 
 /// Compile step: parse subscriptions and rules into intermediate form.
 pub fn compile(input: PipelineInput) -> Result<PipelineOutput> {
+    // 0. Validate rule-set sources up front
+    for rs in &input.request.rule_sets {
+        rule::validate_rule_source(rs)?;
+    }
+
     // 1. Parse subscriptions
     let mut all_nodes: Vec<ProxyNode> = Vec::new();
+    let mut last_sub_error: Option<SsconvError> = None;
     for content in &input.subscription_contents {
         match parser::parse_subscription(content) {
             Ok(nodes) => all_nodes.extend(nodes),
             Err(e) => {
-                // Log warning but continue with other subscriptions
+                // Log warning and continue if other subscriptions succeed
                 eprintln!("warning: failed to parse subscription: {e}");
+                last_sub_error = Some(e);
             }
         }
+    }
+    if !input.subscription_contents.is_empty() && all_nodes.is_empty() {
+        return Err(last_sub_error.unwrap_or_else(|| {
+            SsconvError::InvalidSubscription("no valid proxy nodes found".into())
+        }));
     }
 
     // Deduplicate nodes by name (keep first occurrence)
     let mut seen_names = std::collections::HashSet::new();
     all_nodes.retain(|n| seen_names.insert(n.name.clone()));
 
-    // 2. Compile inline rule-sets
+    // 2. Compile inline rule-sets (source-family aware so AdGuard uses its dedicated parser)
     let mut compiled_rules: Vec<CompiledRule> = Vec::new();
     for (rs, content) in &input.rule_set_contents {
         let (_, behavior) = rule::resolve_rule_source(rs);
-        match rule::parse_rule_set(content, &behavior, &rs.policy) {
+        match rule::parse_rule_set_for_source(content, &rs.source, &behavior, &rs.policy) {
             Ok(rules) => compiled_rules.extend(rules),
             Err(e) => {
                 eprintln!("warning: failed to parse rule-set {}: {e}", rs.source);

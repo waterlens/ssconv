@@ -53,7 +53,7 @@ pub enum Commands {
         group: Vec<String>,
 
         /// Mixed port for Clash config
-        #[arg(long, default_value = "7890")]
+        #[arg(long, default_value = "7890", value_parser = clap::value_parser!(u16).range(1..))]
         port: u16,
 
         /// DNS mode for generated Mihomo config
@@ -107,6 +107,10 @@ pub enum Commands {
         /// Also serve the web frontend on this port (default: 7695)
         #[arg(long, num_args = 0..=1, default_missing_value = "7695")]
         with_frontend: Option<u16>,
+
+        /// Allow fetching subscriptions and rule-sets from private/loopback IP addresses
+        #[arg(long)]
+        allow_private_ips: bool,
     },
 
     /// Show cache statistics
@@ -150,8 +154,9 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?);
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()?;
-            let service = ConversionService::new(client, cache);
+            let service = ConversionService::with_allow_private_ips(client, cache, true);
 
             let _target = match target.as_str() {
                 "clash" | "mihomo" => OutputTarget::Clash,
@@ -161,32 +166,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
 
-            // Parse rule sources
-            let rule_sets: Vec<RuleSetSource> = rule
-                .iter()
-                .map(|entry| {
-                    let (source, policy) = if let Some((s, p)) = entry.split_once('>') {
-                        (s.trim().to_string(), p.trim().to_string())
-                    } else {
-                        (entry.trim().to_string(), "Proxy".to_string())
-                    };
-                    let behavior = if source.starts_with("geosite:") {
-                        RuleBehavior::Domain
-                    } else if source.starts_with("geoip:") || source.starts_with("asn:") {
-                        RuleBehavior::IpCidr
-                    } else {
-                        RuleBehavior::Classical
-                    };
-                    RuleSetSource {
-                        source,
-                        policy,
-                        behavior,
-                        inline: inline_rules,
-                    }
-                })
-                .collect();
-
-            // Parse proxy groups
+            // Parse proxy groups first so rules without explicit `>policy` default to the primary group.
             let proxy_groups = if group.is_empty() {
                 // Default groups
                 vec![
@@ -212,45 +192,94 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 ]
             } else {
-                group
-                    .iter()
-                    .filter_map(|entry| {
-                        let (name, gtype) = entry.split_once(':')?;
-                        let group_type = match gtype.trim() {
-                            "select" => ProxyGroupType::Select,
-                            "url-test" => ProxyGroupType::UrlTest,
-                            "fallback" => ProxyGroupType::Fallback,
-                            "load-balance" => ProxyGroupType::LoadBalance,
-                            _ => {
-                                eprintln!("warning: unknown group type: {gtype}");
-                                return None;
-                            }
-                        };
-                        Some(ProxyGroupConfig {
-                            name: name.trim().to_string(),
-                            group_type: group_type.clone(),
-                            filter: None,
-                            extra_proxies: if matches!(group_type, ProxyGroupType::Select) {
-                                vec!["DIRECT".into()]
-                            } else {
-                                Vec::new()
-                            },
-                            url: if !matches!(group_type, ProxyGroupType::Select) {
-                                Some("http://www.gstatic.com/generate_204".into())
-                            } else {
-                                None
-                            },
-                            interval: if !matches!(group_type, ProxyGroupType::Select) {
-                                Some(300)
-                            } else {
-                                None
-                            },
-                            tolerance: None,
-                            policy_only: false,
-                        })
-                    })
-                    .collect()
+                let mut parsed_groups = Vec::with_capacity(group.len());
+                for entry in &group {
+                    let Some((name, gtype)) = entry.split_once(':') else {
+                        return Err(format!(
+                            "invalid --group '{entry}': expected 'name:type' format"
+                        )
+                        .into());
+                    };
+                    let name = name.trim();
+                    if name.is_empty() {
+                        return Err(format!(
+                            "invalid --group '{entry}': group name cannot be empty"
+                        )
+                        .into());
+                    }
+                    let group_type = match gtype.trim() {
+                        "select" => ProxyGroupType::Select,
+                        "url-test" => ProxyGroupType::UrlTest,
+                        "fallback" => ProxyGroupType::Fallback,
+                        "load-balance" => ProxyGroupType::LoadBalance,
+                        "relay" => ProxyGroupType::Relay,
+                        other => {
+                            return Err(format!(
+                                "unknown group type '{other}' in --group '{entry}'"
+                            )
+                            .into());
+                        }
+                    };
+                    let needs_probe = matches!(
+                        group_type,
+                        ProxyGroupType::UrlTest
+                            | ProxyGroupType::Fallback
+                            | ProxyGroupType::LoadBalance
+                    );
+                    parsed_groups.push(ProxyGroupConfig {
+                        name: name.to_string(),
+                        group_type: group_type.clone(),
+                        filter: None,
+                        extra_proxies: if matches!(group_type, ProxyGroupType::Select) {
+                            vec!["DIRECT".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        url: if needs_probe {
+                            Some("http://www.gstatic.com/generate_204".into())
+                        } else {
+                            None
+                        },
+                        interval: if needs_probe { Some(300) } else { None },
+                        tolerance: None,
+                        policy_only: false,
+                    });
+                }
+                parsed_groups
             };
+
+            let default_rule_policy = proxy_groups
+                .iter()
+                .find(|g| g.name == "Proxy")
+                .or_else(|| proxy_groups.iter().find(|g| !g.policy_only))
+                .map(|g| g.name.as_str())
+                .unwrap_or("Proxy")
+                .to_string();
+
+            // Parse rule sources
+            let rule_sets: Vec<RuleSetSource> = rule
+                .iter()
+                .map(|entry| {
+                    let (source, policy) = if let Some((s, p)) = entry.split_once('>') {
+                        (s.trim().to_string(), p.trim().to_string())
+                    } else {
+                        (entry.trim().to_string(), default_rule_policy.clone())
+                    };
+                    let behavior = if source.starts_with("geosite:") {
+                        RuleBehavior::Domain
+                    } else if source.starts_with("geoip:") || source.starts_with("asn:") {
+                        RuleBehavior::IpCidr
+                    } else {
+                        RuleBehavior::Classical
+                    };
+                    RuleSetSource {
+                        source,
+                        policy,
+                        behavior,
+                        inline: inline_rules,
+                    }
+                })
+                .collect();
 
             let request = ConversionRequest {
                 target: _target,
@@ -299,13 +328,19 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             cache_dir,
             cache_ttl,
             with_frontend,
+            allow_private_ips,
         } => {
             if let Some(port) = with_frontend {
                 let frontend_addr = format!("0.0.0.0:{port}");
-                tokio::spawn(crate::http::serve_frontend(frontend_addr));
+                let frontend_listener = tokio::net::TcpListener::bind(&frontend_addr).await?;
                 eprintln!("frontend: http://127.0.0.1:{port}");
+                tokio::try_join!(
+                    crate::http::serve(&listen, cache_dir, cache_ttl, allow_private_ips),
+                    crate::http::serve_frontend_listener(frontend_listener),
+                )?;
+            } else {
+                crate::http::serve(&listen, cache_dir, cache_ttl, allow_private_ips).await?;
             }
-            crate::http::serve(&listen, cache_dir, cache_ttl).await?;
         }
 
         Commands::CacheInfo { cache_dir } => {

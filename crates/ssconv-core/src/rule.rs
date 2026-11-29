@@ -204,8 +204,8 @@ pub fn rule_format(source: &str) -> &'static str {
         SourceFamily::MetaRules if source.starts_with("asn:") => "text",
         SourceFamily::MetaRules => "yaml",
         SourceFamily::RawUrl => {
-            // Infer from URL extension
-            let lower = source.to_lowercase();
+            // Infer from URL path extension (ignoring query string / fragment)
+            let lower = strip_url_query_fragment(source).to_lowercase();
             if lower.ends_with(".yaml") || lower.ends_with(".yml") {
                 "yaml"
             } else if lower.ends_with(".mrs") {
@@ -217,6 +217,15 @@ pub fn rule_format(source: &str) -> &'static str {
         // Surge, Loon, QuantumultX, Shadowrocket use .list (text format)
         _ => "text",
     }
+}
+
+fn strip_url_query_fragment(s: &str) -> &str {
+    let without_frag = s.split('#').next().unwrap_or(s);
+    without_frag.split('?').next().unwrap_or(without_frag)
+}
+
+fn is_comment_line(line: &str) -> bool {
+    line.starts_with('#') || line.starts_with("//") || line.starts_with(';')
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +281,15 @@ fn parse_yaml_payload(
         let s = entry
             .as_str()
             .ok_or_else(|| SsconvError::InvalidRule("rule entry is not a string".into()))?;
-        rules.push(parse_single_rule_entry(s, behavior, policy)?);
+        let trimmed = s.trim();
+        if trimmed.is_empty() || is_comment_line(trimmed) {
+            continue;
+        }
+        match parse_single_rule_entry(trimmed, behavior, policy) {
+            Ok(rule) => rules.push(rule),
+            Err(_) if *behavior == RuleBehavior::Classical => continue,
+            Err(e) => return Err(e),
+        }
     }
     Ok(rules)
 }
@@ -286,10 +303,14 @@ pub fn parse_list_rule_set(
     let mut rules = Vec::new();
     for line in content.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() || is_comment_line(line) {
             continue;
         }
-        rules.push(parse_single_rule_entry(line, behavior, policy)?);
+        match parse_single_rule_entry(line, behavior, policy) {
+            Ok(rule) => rules.push(rule),
+            Err(_) if *behavior == RuleBehavior::Classical => continue,
+            Err(e) => return Err(e),
+        }
     }
     Ok(rules)
 }
@@ -378,13 +399,19 @@ fn extract_adguard_domain(line: &str) -> Option<&str> {
 }
 
 /// Interpret a single rule entry string according to behavior.
+///
+/// In Clash / Mihomo `domain` rule-providers:
+/// - `+.example.com` or `.example.com` matches the domain and subdomains (`DOMAIN-SUFFIX`)
+/// - `example.com` matches only the exact domain (`DOMAIN`)
 fn parse_single_rule_entry(s: &str, behavior: &RuleBehavior, policy: &str) -> Result<CompiledRule> {
     match behavior {
         RuleBehavior::Domain => {
-            let (rule_type, payload_str) = if let Some(rest) = s.strip_prefix('+') {
-                (RuleType::Domain, rest.trim_start_matches('.'))
+            let (rule_type, payload_str) = if let Some(rest) = s.strip_prefix("+.") {
+                (RuleType::DomainSuffix, rest)
+            } else if let Some(rest) = s.strip_prefix('.') {
+                (RuleType::DomainSuffix, rest)
             } else {
-                (RuleType::DomainSuffix, s.trim_start_matches('.'))
+                (RuleType::Domain, s)
             };
             Ok(CompiledRule {
                 rule_type,
@@ -408,9 +435,10 @@ fn parse_single_rule_entry(s: &str, behavior: &RuleBehavior, policy: &str) -> Re
     }
 }
 
-/// Parse a single classical rule string like "DOMAIN-SUFFIX,example.com"
+/// Parse a single classical rule string like `"DOMAIN-SUFFIX,example.com"` or
+/// `"IP-CIDR,192.168.0.0/16,no-resolve"`.
 fn parse_classical_rule(s: &str, policy: &str) -> Result<CompiledRule> {
-    let parts: Vec<&str> = s.splitn(3, ',').collect();
+    let parts: Vec<&str> = s.splitn(4, ',').collect();
     if parts.is_empty() {
         return Err(SsconvError::InvalidRule(format!("empty rule: {s}")));
     }
@@ -433,10 +461,16 @@ fn parse_classical_rule(s: &str, policy: &str) -> Result<CompiledRule> {
         .trim()
         .to_string();
 
-    let final_policy = parts
-        .get(2)
-        .map(|p| p.trim().to_string())
-        .unwrap_or_else(|| policy.to_string());
+    let final_policy = match parts.get(2).map(|p| p.trim()) {
+        Some(third)
+            if !third.is_empty()
+                && !third.eq_ignore_ascii_case("no-resolve")
+                && !third.eq_ignore_ascii_case("src") =>
+        {
+            third.to_string()
+        }
+        _ => policy.to_string(),
+    };
 
     Ok(CompiledRule {
         rule_type,
@@ -445,13 +479,95 @@ fn parse_classical_rule(s: &str, policy: &str) -> Result<CompiledRule> {
     })
 }
 
+/// Extract and normalize inline Mihomo rule-provider `payload:` entries from raw content.
+///
+/// - For AdGuard sources, converts convertible domain patterns to `+.domain` entries.
+/// - For YAML `payload:` or plain-text `.list` sources, strips `#`, `//`, and `;` comments,
+///   filters out unsupported classical rule types (e.g. `USER-AGENT`, `URL-REGEX`),
+///   strips any embedded 3rd-column policy while preserving `,no-resolve`, and deduplicates.
+pub fn build_inline_payload_entries(
+    content: &str,
+    source: &str,
+    behavior: &RuleBehavior,
+) -> Result<Vec<String>> {
+    let mut entries: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if matches!(source_family(source), SourceFamily::AdGuard) {
+        let rules = parse_adguard_rule_set(content, "placeholder")?;
+        for r in rules {
+            let entry = if r.rule_type == RuleType::Match {
+                "MATCH".to_string()
+            } else {
+                format!("+.{}", r.payload)
+            };
+            if seen.insert(entry.clone()) {
+                entries.push(entry);
+            }
+        }
+        return Ok(entries);
+    }
+
+    let raw_lines: Vec<String> = if let Ok(yaml) =
+        serde_yaml::from_str::<serde_yaml::Value>(content)
+        && let Some(payload) = yaml.get("payload").and_then(|v| v.as_sequence())
+    {
+        payload
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .collect()
+    } else {
+        content.lines().map(|l| l.trim().to_string()).collect()
+    };
+
+    for line in raw_lines {
+        if line.is_empty() || is_comment_line(&line) {
+            continue;
+        }
+        let normalized = match behavior {
+            RuleBehavior::Classical => {
+                let Some(entry) = normalize_classical_payload_entry(&line) else {
+                    continue;
+                };
+                entry
+            }
+            RuleBehavior::Domain | RuleBehavior::IpCidr => line,
+        };
+        if seen.insert(normalized.clone()) {
+            entries.push(normalized);
+        }
+    }
+
+    Ok(entries)
+}
+
+fn normalize_classical_payload_entry(line: &str) -> Option<String> {
+    let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+    let rule_type = RuleType::parse_type(parts.first()?)?;
+    if rule_type == RuleType::Match {
+        return None;
+    }
+    let payload = *parts.get(1)?;
+    if payload.is_empty() {
+        return None;
+    }
+    let has_no_resolve = parts[2..]
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("no-resolve"));
+    if has_no_resolve {
+        Some(format!("{},{},no-resolve", rule_type.as_str(), payload))
+    } else {
+        Some(format!("{},{}", rule_type.as_str(), payload))
+    }
+}
+
 /// Extract a human-readable group name from a rule-set source string.
 ///
 /// - `Clash:Apple` → `Apple`
 /// - `Surge:GlobalMedia` → `GlobalMedia`
 /// - `geosite:cn` → `GeoSite-CN`
 /// - `geoip:cn` → `GeoIP-CN`
-/// - `https://example.com/foo.yaml` → `foo`
+/// - `https://example.com/foo.yaml?token=1` → `foo`
 pub fn group_name_from_source(source: &str) -> String {
     // Shorthand: "Family:Name"
     if let Some((_family, name)) = source.split_once(':')
@@ -470,15 +586,23 @@ pub fn group_name_from_source(source: &str) -> String {
         }
         return name.to_string();
     }
-    // Raw URL: extract filename stem
-    source
+    // Raw URL: strip query/fragment and trailing slashes, then extract filename stem
+    let clean = strip_url_query_fragment(source).trim_end_matches('/');
+    let candidate = clean
         .rsplit('/')
         .next()
-        .unwrap_or(source)
+        .unwrap_or("")
         .trim_end_matches(".yaml")
+        .trim_end_matches(".yml")
         .trim_end_matches(".list")
         .trim_end_matches(".txt")
-        .to_string()
+        .trim_end_matches(".mrs")
+        .trim();
+    if candidate.is_empty() {
+        "Custom".to_string()
+    } else {
+        candidate.to_string()
+    }
 }
 
 /// Deduplicate rules by (rule_type, payload), keeping the first occurrence.
@@ -495,12 +619,26 @@ pub fn deduplicate_rules(rules: Vec<CompiledRule>) -> Vec<CompiledRule> {
 }
 
 /// Generate a sanitized name for a rule-provider from its source identifier.
+/// Replaces any character outside `[A-Za-z0-9_-]` with `-` (avoiding commas,
+/// spaces, slashes, dots, or query delimiters that could break CSV rule syntax).
 pub fn rule_provider_name(source: &str) -> String {
-    source
-        .replace("://", "-")
-        .replace(['/', '.', ':', '?', '&', '='], "-")
-        .trim_matches('-')
-        .to_string()
+    let replaced = source.replace("://", "-");
+    let sanitized: String = replaced
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('-');
+    if trimmed.is_empty() {
+        "rule".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -633,12 +771,16 @@ mod tests {
 
     #[test]
     fn test_parse_domain_rule_set() {
-        let yaml = "payload:\n  - google.com\n  - youtube.com\n";
+        let yaml = "payload:\n  - google.com\n  - +.youtube.com\n  - .gstatic.com\n";
         let rules = parse_rule_set(yaml, &RuleBehavior::Domain, "Proxy").unwrap();
-        assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].rule_type, RuleType::DomainSuffix);
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].rule_type, RuleType::Domain);
         assert_eq!(rules[0].payload, "google.com");
         assert_eq!(rules[0].policy, "Proxy");
+        assert_eq!(rules[1].rule_type, RuleType::DomainSuffix);
+        assert_eq!(rules[1].payload, "youtube.com");
+        assert_eq!(rules[2].rule_type, RuleType::DomainSuffix);
+        assert_eq!(rules[2].payload, "gstatic.com");
     }
 
     #[test]
@@ -652,11 +794,15 @@ mod tests {
 
     #[test]
     fn test_parse_list_domain() {
-        let list = "# comment line\ngoogle.com\nyoutube.com\n\n+.exact.com\n";
+        let list = "# comment line\n// slash comment\n; semi comment\ngoogle.com\n.youtube.com\n\n+.suffix.com\n";
         let rules = parse_rule_set(list, &RuleBehavior::Domain, "Proxy").unwrap();
         assert_eq!(rules.len(), 3);
-        assert_eq!(rules[0].rule_type, RuleType::DomainSuffix);
-        assert_eq!(rules[2].rule_type, RuleType::Domain);
+        assert_eq!(rules[0].rule_type, RuleType::Domain);
+        assert_eq!(rules[0].payload, "google.com");
+        assert_eq!(rules[1].rule_type, RuleType::DomainSuffix);
+        assert_eq!(rules[1].payload, "youtube.com");
+        assert_eq!(rules[2].rule_type, RuleType::DomainSuffix);
+        assert_eq!(rules[2].payload, "suffix.com");
     }
 
     #[test]
@@ -824,5 +970,64 @@ example-plain.com
         let deduped = deduplicate_rules(rules);
         assert_eq!(deduped.len(), 2);
         assert_eq!(deduped[0].policy, "Proxy");
+    }
+
+    #[test]
+    fn test_domain_behavior_plus_dot_vs_bare() {
+        let content = "payload:\n  - '+.google.com'\n  - '.youtube.com'\n  - 'exact.example.com'\n";
+        let rules = parse_rule_set(content, &RuleBehavior::Domain, "Proxy").unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].rule_type, RuleType::DomainSuffix);
+        assert_eq!(rules[0].payload, "google.com");
+        assert_eq!(rules[1].rule_type, RuleType::DomainSuffix);
+        assert_eq!(rules[1].payload, "youtube.com");
+        assert_eq!(rules[2].rule_type, RuleType::Domain);
+        assert_eq!(rules[2].payload, "exact.example.com");
+    }
+
+    #[test]
+    fn test_query_string_rule_format_and_name_sanitization() {
+        assert_eq!(
+            rule_format("https://example.com/rules.list?token=abc#frag"),
+            "text"
+        );
+        assert_eq!(rule_format("https://example.com/rules.mrs?v=2"), "mrs");
+        assert_eq!(
+            group_name_from_source("https://example.com/my-rules.yaml?token=abc"),
+            "my-rules"
+        );
+        assert_eq!(
+            group_name_from_source("https://example.com/rules/"),
+            "rules"
+        );
+        let pname = rule_provider_name("https://example.com/a,b c%20d.yaml?k=1");
+        assert!(!pname.contains(','));
+        assert!(!pname.contains(' '));
+        assert!(!pname.contains('%'));
+    }
+
+    #[test]
+    fn test_classical_no_resolve_and_inline_payload_normalization() {
+        let content = "# comment\n// slash comment\n; semi comment\nIP-CIDR,1.1.1.0/24,no-resolve\nDOMAIN-SUFFIX,example.com,OldPolicy\nUSER-AGENT,Foo*\nURL-REGEX,^http://\nIP-CIDR,1.1.1.0/24,no-resolve\n";
+        let parsed = parse_rule_set(content, &RuleBehavior::Classical, "DIRECT").unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].policy, "DIRECT");
+        assert_eq!(parsed[0].payload, "1.1.1.0/24");
+        assert_eq!(parsed[1].policy, "OldPolicy");
+        assert_eq!(parsed[1].payload, "example.com");
+
+        let inline = build_inline_payload_entries(
+            content,
+            "https://example.com/custom.list",
+            &RuleBehavior::Classical,
+        )
+        .unwrap();
+        assert_eq!(
+            inline,
+            vec![
+                "IP-CIDR,1.1.1.0/24,no-resolve".to_string(),
+                "DOMAIN-SUFFIX,example.com".to_string(),
+            ]
+        );
     }
 }

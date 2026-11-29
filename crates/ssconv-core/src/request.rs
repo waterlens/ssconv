@@ -220,6 +220,71 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
         req.clash_options.dns = Some(dns);
     }
 
+    // Proxy groups from simple param: "name:type,name:type"
+    // Parsed before rules so rules without explicit `>policy` default to the primary group.
+    if let Some(groups) = params.get("groups") {
+        let mut parsed_groups = Vec::new();
+        for entry in groups.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let Some((name, gtype)) = entry.split_once(':') else {
+                return Err(SsconvError::InvalidRequest(format!(
+                    "invalid group '{entry}'; expected name:type"
+                )));
+            };
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(SsconvError::InvalidRequest(format!(
+                    "empty group name in '{entry}'"
+                )));
+            }
+            let group_type = match gtype.trim() {
+                "select" => ProxyGroupType::Select,
+                "url-test" => ProxyGroupType::UrlTest,
+                "fallback" => ProxyGroupType::Fallback,
+                "load-balance" => ProxyGroupType::LoadBalance,
+                "relay" => ProxyGroupType::Relay,
+                other => {
+                    return Err(SsconvError::InvalidRequest(format!(
+                        "unknown group type '{other}'; expected select, url-test, fallback, load-balance, or relay"
+                    )));
+                }
+            };
+            let needs_probe = matches!(
+                group_type,
+                ProxyGroupType::UrlTest | ProxyGroupType::Fallback | ProxyGroupType::LoadBalance
+            );
+            parsed_groups.push(ProxyGroupConfig {
+                name: name.to_string(),
+                group_type: group_type.clone(),
+                filter: None,
+                extra_proxies: if matches!(group_type, ProxyGroupType::Select) {
+                    vec!["DIRECT".into()]
+                } else {
+                    Vec::new()
+                },
+                url: if needs_probe {
+                    Some("http://www.gstatic.com/generate_204".into())
+                } else {
+                    None
+                },
+                interval: if needs_probe { Some(300) } else { None },
+                tolerance: None,
+                policy_only: false,
+            });
+        }
+        if !parsed_groups.is_empty() {
+            req.proxy_groups = parsed_groups;
+        }
+    }
+
+    let default_rule_policy = req
+        .proxy_groups
+        .iter()
+        .find(|g| g.name == "Proxy")
+        .or_else(|| req.proxy_groups.iter().find(|g| !g.policy_only))
+        .map(|g| g.name.as_str())
+        .unwrap_or("Proxy")
+        .to_string();
+
     // Rules: comma-separated, format "source>policy" or "source" (uses default policy)
     if let Some(rules) = params.get("rules") {
         req.rule_sets = rules
@@ -229,7 +294,7 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
                 let (source, policy) = if let Some((s, p)) = entry.split_once('>') {
                     (s.trim().to_string(), p.trim().to_string())
                 } else {
-                    (entry.trim().to_string(), "Proxy".to_string())
+                    (entry.trim().to_string(), default_rule_policy.clone())
                 };
                 // Infer behavior from preset
                 let behavior = if source.starts_with("geosite:") {
@@ -254,58 +319,54 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
         req.final_policy = final_p.clone();
     }
 
-    // Proxy groups from simple param: "name:type,name:type"
-    if let Some(groups) = params.get("groups") {
-        req.proxy_groups = groups
-            .split(',')
-            .filter_map(|entry| {
-                let (name, gtype) = entry.split_once(':')?;
-                let group_type = match gtype.trim() {
-                    "select" => ProxyGroupType::Select,
-                    "url-test" => ProxyGroupType::UrlTest,
-                    "fallback" => ProxyGroupType::Fallback,
-                    "load-balance" => ProxyGroupType::LoadBalance,
-                    _ => return None,
-                };
-                Some(ProxyGroupConfig {
-                    name: name.trim().to_string(),
-                    group_type: group_type.clone(),
-                    filter: None,
-                    extra_proxies: if matches!(group_type, ProxyGroupType::Select) {
-                        vec!["DIRECT".into()]
-                    } else {
-                        Vec::new()
-                    },
-                    url: if !matches!(group_type, ProxyGroupType::Select) {
-                        Some("http://www.gstatic.com/generate_204".into())
-                    } else {
-                        None
-                    },
-                    interval: if !matches!(group_type, ProxyGroupType::Select) {
-                        Some(300)
-                    } else {
-                        None
-                    },
-                    tolerance: None,
-                    policy_only: false,
-                })
-            })
-            .collect();
-    }
-
     // Clash options
-    if let Some(port) = params.get("port")
-        && let Ok(p) = port.parse()
-    {
+    if let Some(port) = params.get("port") {
+        let p: u16 = port.parse().map_err(|_| {
+            SsconvError::InvalidRequest(format!(
+                "invalid port '{port}'; expected integer 1..=65535"
+            ))
+        })?;
+        if p == 0 {
+            return Err(SsconvError::InvalidRequest(
+                "invalid port '0'; expected integer 1..=65535".into(),
+            ));
+        }
         req.clash_options.mixed_port = p;
     }
 
     Ok(req)
 }
 
-/// Parse from key-value pairs (supports repeated params). Delegates to parse_from_query.
+/// Parse from key-value pairs (supports repeated `sub`, `rules`, and `groups` params).
 pub fn parse_from_query_pairs(params: &[(String, String)]) -> Result<ConversionRequest> {
-    let map: BTreeMap<String, String> = params.iter().cloned().collect();
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    for (k, v) in params {
+        match k.as_str() {
+            "sub" => {
+                map.entry(k.clone())
+                    .and_modify(|existing| {
+                        if !existing.is_empty() && !v.is_empty() {
+                            existing.push('|');
+                        }
+                        existing.push_str(v);
+                    })
+                    .or_insert_with(|| v.clone());
+            }
+            "rules" | "groups" => {
+                map.entry(k.clone())
+                    .and_modify(|existing| {
+                        if !existing.is_empty() && !v.is_empty() {
+                            existing.push(',');
+                        }
+                        existing.push_str(v);
+                    })
+                    .or_insert_with(|| v.clone());
+            }
+            _ => {
+                map.insert(k.clone(), v.clone());
+            }
+        }
+    }
     parse_from_query(&map)
 }
 
@@ -405,5 +466,37 @@ mod tests {
 
         let err = parse_from_query(&params).unwrap_err().to_string();
         assert!(err.contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn test_parse_query_pairs_joins_repeated_sub_rules_groups_and_validates() {
+        let pairs = vec![
+            ("sub".into(), "https://a.example.com/s1".into()),
+            ("sub".into(), "https://b.example.com/s2".into()),
+            ("groups".into(), "Main:select".into()),
+            ("groups".into(), "Chain:relay".into()),
+            ("rules".into(), "geosite:google".into()),
+            ("rules".into(), "geoip:cn>DIRECT".into()),
+        ];
+        let req = parse_from_query_pairs(&pairs).unwrap();
+        assert_eq!(req.subscriptions.len(), 2);
+        assert_eq!(req.proxy_groups.len(), 2);
+        assert_eq!(req.proxy_groups[1].group_type, ProxyGroupType::Relay);
+        // Rule without explicit policy should default to custom primary group "Main"
+        assert_eq!(req.rule_sets[0].policy, "Main");
+        assert_eq!(req.rule_sets[1].policy, "DIRECT");
+
+        // Invalid group syntax / unknown type / invalid port should error
+        let mut bad_group = BTreeMap::new();
+        bad_group.insert("groups".into(), "NoColon".into());
+        assert!(parse_from_query(&bad_group).is_err());
+
+        let mut bad_type = BTreeMap::new();
+        bad_type.insert("groups".into(), "Main:bogus".into());
+        assert!(parse_from_query(&bad_type).is_err());
+
+        let mut bad_port = BTreeMap::new();
+        bad_port.insert("port".into(), "0".into());
+        assert!(parse_from_query(&bad_port).is_err());
     }
 }

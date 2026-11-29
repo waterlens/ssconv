@@ -1,15 +1,20 @@
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// Default maximum cache size: 128 MiB.
 pub const DEFAULT_MAX_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
-/// File-based cache with TTL and size-limit support.
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// File-based cache with TTL, size-limit, atomic writes, and concurrency safety.
 pub struct FileCache {
     dir: PathBuf,
     default_ttl: Duration,
     max_size_bytes: u64,
+    lock: Mutex<()>,
 }
 
 /// A cached entry with metadata.
@@ -25,6 +30,7 @@ impl FileCache {
             dir,
             default_ttl,
             max_size_bytes,
+            lock: Mutex::new(()),
         })
     }
 
@@ -38,6 +44,7 @@ impl FileCache {
 
     /// Get cached content if it exists and is not expired.
     pub fn get(&self, url: &str) -> Option<CacheEntry> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let path = self.cache_path(url);
         let meta_path = self.meta_path(url);
 
@@ -59,6 +66,7 @@ impl FileCache {
 
     /// Get cached content even if expired (for fallback).
     pub fn get_stale(&self, url: &str) -> Option<CacheEntry> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let path = self.cache_path(url);
         let meta_path = self.meta_path(url);
 
@@ -69,8 +77,8 @@ impl FileCache {
         Some(CacheEntry { content, cached_at })
     }
 
-    /// Store content in cache, evicting oldest entries if the size limit
-    /// would be exceeded.
+    /// Store content in cache atomically, evicting oldest entries if the size
+    /// limit would be exceeded.
     pub fn set(&self, url: &str, content: &str) -> std::io::Result<()> {
         let new_entry_bytes = content.len() as u64;
 
@@ -79,8 +87,7 @@ impl FileCache {
             return Ok(());
         }
 
-        // Evict oldest entries until there is room.
-        self.evict_to_fit(new_entry_bytes)?;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
 
         let path = self.cache_path(url);
         let meta_path = self.meta_path(url);
@@ -89,20 +96,32 @@ impl FileCache {
             std::fs::create_dir_all(parent)?;
         }
 
-        std::fs::write(&path, content)?;
+        // Evict oldest entries (excluding the target path being overwritten)
+        // until there is room for the new content.
+        self.evict_to_fit(new_entry_bytes, &path)?;
+
+        // Write .dat atomically first, then .meta atomically so readers never
+        // observe a metadata file pointing to missing or truncated data.
+        atomic_write(&self.dir, &path, content.as_bytes())?;
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let meta = format!("cached_at={now}\nurl={url}\n");
-        std::fs::write(&meta_path, meta)?;
+        atomic_write(&self.dir, &meta_path, meta.as_bytes())?;
         Ok(())
     }
 
-    /// Evict oldest entries until `needed` additional bytes fit within the
-    /// max_size_bytes budget. Uses cached_at from metadata for ordering.
-    fn evict_to_fit(&self, needed: u64) -> std::io::Result<()> {
+    /// Evict oldest entries until `needed` bytes fit within the max_size_bytes
+    /// budget, accounting for replacing `target_dat_path` if it already exists.
+    fn evict_to_fit(&self, needed: u64, target_dat_path: &Path) -> std::io::Result<()> {
         let (mut total, mut entries) = self.enumerate_entries();
+
+        // Exclude the entry we are about to overwrite from both total and eviction candidates.
+        if let Some(pos) = entries.iter().position(|e| e.dat_path == target_dat_path) {
+            total = total.saturating_sub(entries[pos].size);
+            entries.remove(pos);
+        }
 
         // Already fits?
         if total + needed <= self.max_size_bytes {
@@ -177,10 +196,24 @@ struct CacheFileEntry {
     cached_at_secs: u64,
 }
 
+fn atomic_write(dir: &Path, dest: &Path, data: &[u8]) -> std::io::Result<()> {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".tmp-{}-{seq}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 fn url_hash(url: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(url.as_bytes());
-    hex::encode(hasher.finalize())[..16].to_string()
+    hex::encode(hasher.finalize())[..32].to_string()
 }
 
 fn parse_meta_time(meta: &str) -> Option<SystemTime> {
@@ -269,5 +302,45 @@ mod tests {
         // Entry is larger than entire budget — should silently skip.
         cache.set("http://huge", &"x".repeat(20)).unwrap();
         assert!(cache.get("http://huge").is_none());
+    }
+
+    #[test]
+    fn test_cache_overwrite_does_not_over_evict_and_leaves_no_tmp_files() {
+        let (cache, tmp) = temp_cache(100);
+        let content = "a".repeat(45);
+        cache.set("http://a", &content).unwrap();
+        cache.set("http://b", &content).unwrap();
+        // Overwriting "a" with the same size should keep both "a" and "b" (total 90 <= 100)
+        cache.set("http://a", &"z".repeat(45)).unwrap();
+        assert_eq!(cache.get("http://a").unwrap().content, "z".repeat(45));
+        assert_eq!(cache.get("http://b").unwrap().content, content);
+
+        for entry in std::fs::read_dir(tmp.path()).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().to_string();
+            assert!(!name.contains(".tmp-"), "stray temp file left: {name}");
+        }
+    }
+
+    #[test]
+    fn test_cache_concurrent_writes_and_reads() {
+        use std::sync::Arc;
+        let (cache, _tmp) = temp_cache(1024 * 1024);
+        let cache = Arc::new(cache);
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let c = Arc::clone(&cache);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..25 {
+                    let key = format!("http://example.com/key-{}", i % 5);
+                    let val = format!("thread-{t}-iter-{i}-{}", "x".repeat(64));
+                    c.set(&key, &val).unwrap();
+                    let got = c.get(&key).unwrap();
+                    assert!(got.content.starts_with("thread-"));
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
     }
 }

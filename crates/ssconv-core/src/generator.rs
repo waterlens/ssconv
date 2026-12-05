@@ -13,11 +13,20 @@ const LOCAL_REAL_IP_DNS_RULES: &[&str] = &[
     "DOMAIN-SUFFIX,home.arpa,real-ip",
 ];
 
+const STUN_GROUP_NAME: &str = "STUN";
+
 const DEFAULT_PRE_ANTI_LEAK_RULES: &[&str] = &[
     "IP-CIDR6,::1/128,DIRECT,no-resolve",
     "IP-CIDR6,::/0,REJECT,no-resolve",
-    "DST-PORT,3478,REJECT-DROP",
-    "DST-PORT,5349,REJECT-DROP",
+    "DST-PORT,3478,STUN",
+    "DST-PORT,5349,STUN",
+    "AND,((NETWORK,UDP),(DST-PORT,19302)),STUN",
+    "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,stun)),STUN",
+    "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),STUN",
+    // Fallback when STUN points to a proxy node without UDP support: catch
+    // skipped UDP rules immediately so STUN/TURN never falls through to DIRECT.
+    "AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT-DROP",
+    "AND,((NETWORK,UDP),(DST-PORT,5349)),REJECT-DROP",
     "AND,((NETWORK,UDP),(DST-PORT,19302)),REJECT-DROP",
     "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,stun)),REJECT-DROP",
     "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),REJECT-DROP",
@@ -165,6 +174,9 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
                     extras.push((*opt).to_string());
                 }
             }
+            if group_name == STUN_GROUP_NAME && !extras.iter().any(|e| e == "REJECT-DROP") {
+                extras.push("REJECT-DROP".to_string());
+            }
             all_groups.push(ProxyGroupConfig {
                 name: group_name.clone(),
                 group_type: ProxyGroupType::Select,
@@ -187,6 +199,27 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
             behavior,
             format,
             inline: rs.inline,
+        });
+    }
+
+    // Ensure the built-in STUN policy group exists unless the user already
+    // supplied one via proxy_groups or a rule set (e.g. Clash:STUN).
+    if seen_group_names.insert(STUN_GROUP_NAME.to_string()) {
+        let mut extras = Vec::new();
+        if let Some(primary) = primary_proxy_group {
+            extras.push(primary.to_string());
+        }
+        extras.push("REJECT-DROP".to_string());
+        extras.push("DIRECT".to_string());
+        all_groups.push(ProxyGroupConfig {
+            name: STUN_GROUP_NAME.to_string(),
+            group_type: ProxyGroupType::Select,
+            filter: None,
+            extra_proxies: extras,
+            url: None,
+            interval: None,
+            tolerance: None,
+            policy_only: true,
         });
     }
 
@@ -387,6 +420,7 @@ fn build_fake_ip_filter(output: &PipelineOutput, resolved: &[ResolvedRuleEntry])
         .iter()
         .map(|rule| Value::String((*rule).to_string()))
         .collect();
+    filters.push(Value::String("DOMAIN-KEYWORD,stun,fake-ip".to_string()));
 
     // DNS rules can inspect domain and classical providers. IP-CIDR providers
     // cannot classify a DNS question before the real address is known, so

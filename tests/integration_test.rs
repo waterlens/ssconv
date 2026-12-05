@@ -1336,6 +1336,47 @@ proxies:
     assert_eq!(proxies[0].get("udp").unwrap().as_bool(), Some(true));
     assert_eq!(proxies[1].get("udp").unwrap().as_bool(), Some(false));
 
+    // Built-in STUN policy group defaults to Proxy, offers REJECT-DROP and DIRECT,
+    // and is not referenced back by Proxy (avoiding circular group references).
+    let groups = yaml.get("proxy-groups").unwrap().as_sequence().unwrap();
+    let stun_group = groups
+        .iter()
+        .find(|g| g.get("name").and_then(|v| v.as_str()) == Some("STUN"))
+        .expect("should emit built-in STUN policy group");
+    assert_eq!(stun_group.get("type").unwrap().as_str(), Some("select"));
+    let stun_proxies: Vec<&str> = stun_group
+        .get("proxies")
+        .unwrap()
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(stun_proxies, vec!["Proxy", "REJECT-DROP", "DIRECT"]);
+
+    let proxy_group = groups
+        .iter()
+        .find(|g| g.get("name").and_then(|v| v.as_str()) == Some("Proxy"))
+        .unwrap();
+    let proxy_members: Vec<&str> = proxy_group
+        .get("proxies")
+        .unwrap()
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(!proxy_members.contains(&"STUN"));
+
+    // fake-ip-filter pins STUN domains to fake-ip
+    let filter: Vec<&str> = yaml["dns"]["fake-ip-filter"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(filter.contains(&"DOMAIN-KEYWORD,stun,fake-ip"));
+
     let rules: Vec<&str> = yaml
         .get("rules")
         .unwrap()
@@ -1346,26 +1387,74 @@ proxies:
         .collect();
 
     assert_eq!(
-        &rules[..7],
+        &rules[..12],
         &[
             "IP-CIDR6,::1/128,DIRECT,no-resolve",
             "IP-CIDR6,::/0,REJECT,no-resolve",
-            "DST-PORT,3478,REJECT-DROP",
-            "DST-PORT,5349,REJECT-DROP",
+            "DST-PORT,3478,STUN",
+            "DST-PORT,5349,STUN",
+            "AND,((NETWORK,UDP),(DST-PORT,19302)),STUN",
+            "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,stun)),STUN",
+            "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),STUN",
+            "AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT-DROP",
+            "AND,((NETWORK,UDP),(DST-PORT,5349)),REJECT-DROP",
             "AND,((NETWORK,UDP),(DST-PORT,19302)),REJECT-DROP",
             "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,stun)),REJECT-DROP",
             "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),REJECT-DROP",
         ]
     );
-    assert_eq!(rules[7], "RULE-SET,geosite-cn,GeoSite-CN");
-    assert_eq!(rules[8], "RULE-SET,geosite-google,GeoSite-GOOGLE");
-    assert_eq!(rules[9], "NETWORK,UDP,REJECT-DROP");
-    assert_eq!(rules[10], "MATCH,DIRECT");
+    assert_eq!(rules[12], "RULE-SET,geosite-cn,GeoSite-CN");
+    assert_eq!(rules[13], "RULE-SET,geosite-google,GeoSite-GOOGLE");
+    assert_eq!(rules[14], "NETWORK,UDP,REJECT-DROP");
+    assert_eq!(rules[15], "MATCH,DIRECT");
 
     // Backwards-compatible deserialization of requests omitting ipv6 and tun
     let legacy: ConversionRequest = serde_json::from_str(r#"{"clash_options":{}}"#).unwrap();
     assert!(legacy.clash_options.ipv6);
     assert!(legacy.clash_options.tun.is_none());
+}
+
+#[test]
+fn test_explicit_stun_rule_set_reuses_single_stun_group() {
+    let mut request = simple_request();
+    request.rule_sets = vec![RuleSetSource {
+        source: "Clash:STUN".into(),
+        policy: "REJECT".into(),
+        behavior: RuleBehavior::Classical,
+        inline: false,
+    }];
+
+    let output = convert(PipelineInput {
+        request,
+        subscription_contents: vec![sample_subscription()],
+        rule_set_contents: vec![],
+    })
+    .unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let groups = yaml.get("proxy-groups").unwrap().as_sequence().unwrap();
+
+    let stun_groups: Vec<_> = groups
+        .iter()
+        .filter(|g| {
+            g.get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| n.starts_with("STUN"))
+        })
+        .collect();
+    assert_eq!(stun_groups.len(), 1, "should not create duplicate STUN-2");
+
+    let stun_proxies: Vec<&str> = stun_groups[0]
+        .get("proxies")
+        .unwrap()
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(stun_proxies[0], "REJECT");
+    assert!(stun_proxies.contains(&"Proxy"));
+    assert!(stun_proxies.contains(&"REJECT-DROP"));
+    assert!(stun_proxies.contains(&"DIRECT"));
 }
 
 #[test]

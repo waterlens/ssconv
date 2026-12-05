@@ -1131,11 +1131,14 @@ fn test_generated_config_includes_sniffer_defaults() {
             .unwrap()
     );
 
-    // sniff.TLS.ports
+    // sniff.TLS.ports & sniff.QUIC.ports
     let sniff = sniffer.get("sniff").unwrap();
     let tls = sniff.get("TLS").unwrap();
-    let ports = tls.get("ports").unwrap().as_sequence().unwrap();
-    assert_eq!(ports[0].as_u64().unwrap(), 443);
+    let tls_ports = tls.get("ports").unwrap().as_sequence().unwrap();
+    assert_eq!(tls_ports[0].as_u64().unwrap(), 443);
+    let quic = sniff.get("QUIC").unwrap();
+    let quic_ports = quic.get("ports").unwrap().as_sequence().unwrap();
+    assert_eq!(quic_ports[0].as_u64().unwrap(), 443);
 
     // skip-domain is omitted when empty
     assert!(sniffer.get("skip-domain").is_none());
@@ -1152,9 +1155,33 @@ fn test_generated_config_includes_dns_defaults() {
     let output = convert(input).unwrap();
     let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
 
-    assert!(
-        yaml.get("tun").is_none(),
-        "TUN must be left to client-side overrides"
+    assert!(yaml.get("ipv6").unwrap().as_bool().unwrap());
+
+    let tun = yaml.get("tun").expect("should have tun section");
+    assert!(tun.get("enable").unwrap().as_bool().unwrap());
+    assert_eq!(tun.get("stack").unwrap().as_str().unwrap(), "mixed");
+    assert!(tun.get("auto-route").unwrap().as_bool().unwrap());
+    assert!(tun.get("auto-detect-interface").unwrap().as_bool().unwrap());
+    assert!(tun.get("strict-route").unwrap().as_bool().unwrap());
+    assert_eq!(
+        tun.get("inet6-address")
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["fdfe:dcba:9877::1/126"]
+    );
+    assert_eq!(
+        tun.get("dns-hijack")
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["any:53", "tcp://any:53"]
     );
 
     let dns = yaml.get("dns").expect("should have dns section");
@@ -1253,12 +1280,92 @@ fn test_fake_ip_filter_follows_domain_rule_policies() {
 
     assert!(filter.contains(&"RULE-SET,geosite-google,fake-ip"));
     assert!(filter.contains(&"RULE-SET,geosite-cn,real-ip"));
-    assert!(filter.contains(&"RULE-SET,Clash-AdvertisingLite,real-ip"));
+    assert!(filter.contains(&"RULE-SET,Clash-AdvertisingLite,fake-ip"));
     assert!(
         !filter.iter().any(|rule| rule.contains("geoip-cn")),
         "IP-CIDR providers cannot classify DNS questions"
     );
     assert_eq!(filter.last().copied(), Some("MATCH,fake-ip"));
+}
+
+#[test]
+fn test_default_anti_leak_rules_and_yaml_udp_defaults() {
+    let mut request = simple_request();
+    request.rule_sets = vec![
+        RuleSetSource {
+            source: "geosite:cn".into(),
+            policy: "DIRECT".into(),
+            behavior: RuleBehavior::Domain,
+            inline: false,
+        },
+        RuleSetSource {
+            source: "geosite:google".into(),
+            policy: "Proxy".into(),
+            behavior: RuleBehavior::Domain,
+            inline: false,
+        },
+    ];
+    request.final_policy = "DIRECT".into();
+
+    let yaml_sub = r#"
+proxies:
+  - name: "yaml-ss-default-udp"
+    type: ss
+    server: ss.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: "yaml-trojan-no-udp"
+    type: trojan
+    server: trojan.example.com
+    port: 443
+    password: secret
+    udp: false
+"#;
+
+    let output = convert(PipelineInput {
+        request,
+        subscription_contents: vec![yaml_sub.to_string()],
+        rule_set_contents: vec![],
+    })
+    .unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+
+    // YAML proxies default missing udp to true, while preserving explicit udp: false
+    let proxies = yaml.get("proxies").unwrap().as_sequence().unwrap();
+    assert_eq!(proxies[0].get("udp").unwrap().as_bool(), Some(true));
+    assert_eq!(proxies[1].get("udp").unwrap().as_bool(), Some(false));
+
+    let rules: Vec<&str> = yaml
+        .get("rules")
+        .unwrap()
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+
+    assert_eq!(
+        &rules[..7],
+        &[
+            "IP-CIDR6,::1/128,DIRECT,no-resolve",
+            "IP-CIDR6,::/0,REJECT,no-resolve",
+            "DST-PORT,3478,REJECT-DROP",
+            "DST-PORT,5349,REJECT-DROP",
+            "AND,((NETWORK,UDP),(DST-PORT,19302)),REJECT-DROP",
+            "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,stun)),REJECT-DROP",
+            "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),REJECT-DROP",
+        ]
+    );
+    assert_eq!(rules[7], "RULE-SET,geosite-cn,GeoSite-CN");
+    assert_eq!(rules[8], "RULE-SET,geosite-google,GeoSite-GOOGLE");
+    assert_eq!(rules[9], "NETWORK,UDP,REJECT-DROP");
+    assert_eq!(rules[10], "MATCH,DIRECT");
+
+    // Backwards-compatible deserialization of requests omitting ipv6 and tun
+    let legacy: ConversionRequest = serde_json::from_str(r#"{"clash_options":{}}"#).unwrap();
+    assert!(legacy.clash_options.ipv6);
+    assert!(legacy.clash_options.tun.is_none());
 }
 
 #[test]

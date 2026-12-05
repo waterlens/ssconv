@@ -116,7 +116,7 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
             password: get_str("password")?,
             plugin: get_str("plugin"),
             plugin_opts: parse_yaml_plugin_opts(map),
-            udp: get_bool("udp"),
+            udp: get_bool("udp").or(Some(true)),
         })),
         "vmess" => Some(ProxyProtocol::Vmess(VmessConfig {
             server,
@@ -133,7 +133,7 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
             ws_opts,
             grpc_opts,
             skip_cert_verify: get_bool("skip-cert-verify"),
-            udp: get_bool("udp"),
+            udp: get_bool("udp").or(Some(true)),
         })),
         "trojan" => Some(ProxyProtocol::Trojan(TrojanConfig {
             server,
@@ -144,7 +144,7 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
             network: get_str("network"),
             ws_opts,
             grpc_opts,
-            udp: get_bool("udp"),
+            udp: get_bool("udp").or(Some(true)),
         })),
         "vless" => {
             let reality_opts = map
@@ -194,7 +194,7 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
                 h2_opts,
                 http_opts,
                 packet_encoding: get_str("packet-encoding"),
-                udp: get_bool("udp"),
+                udp: get_bool("udp").or(Some(true)),
             })))
         }
         "ssr" => Some(ProxyProtocol::Ssr(SsrConfig {
@@ -206,7 +206,7 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
             obfs: get_str("obfs")?,
             protocol_param: get_str("protocol-param"),
             obfs_param: get_str("obfs-param"),
-            udp: get_bool("udp"),
+            udp: get_bool("udp").or(Some(true)),
         })),
         "tuic" => {
             let alpn = parse_yaml_string_seq(map, "alpn");
@@ -222,7 +222,7 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
                 reduce_rtt: get_bool("reduce-rtt"),
                 udp_relay_mode: get_str("udp-relay-mode"),
                 skip_cert_verify: get_bool("skip-cert-verify"),
-                udp: get_bool("udp"),
+                udp: get_bool("udp").or(Some(true)),
             }))
         }
         "socks5" => Some(ProxyProtocol::Socks5(Socks5Config {
@@ -233,7 +233,7 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
             tls: get_bool("tls").unwrap_or(false),
             sni: get_str("sni"),
             skip_cert_verify: get_bool("skip-cert-verify"),
-            udp: get_bool("udp"),
+            udp: get_bool("udp").or(Some(true)),
         })),
         "http" => Some(ProxyProtocol::Http(HttpProxyConfig {
             server,

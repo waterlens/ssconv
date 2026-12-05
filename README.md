@@ -237,8 +237,9 @@ header wins.
 `dns` parameter, or `clash_options.dns.enhanced_mode`:
 
 - **`fake-ip` (default):** emits Mihomo's rule-based fake-IP filter. Domain and
-  classical rule providers requested with policy `Proxy` use `fake-ip`; all
-  other requested policies use `real-ip`. The final `MATCH` action follows
+  classical rule providers requested with `DIRECT` or `PASS` use `real-ip`;
+  proxy and `REJECT` / `REJECT-DROP` policies stay on `fake-ip` so blocked
+  domains do not trigger real IP lookups. The final `MATCH` action follows
   `final_policy`. IP-CIDR providers are skipped because a DNS question has no
   resolved address to match yet.
 - **`redir-host`:** omits all fake-IP fields and always returns real DNS

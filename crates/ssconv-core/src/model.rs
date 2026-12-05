@@ -615,6 +615,8 @@ pub struct ClashOptions {
     pub mixed_port: u16,
     #[serde(default)]
     pub allow_lan: bool,
+    #[serde(default = "default_true")]
+    pub ipv6: bool,
     /// Prefer precompiled MRS files for compatible remote rule providers.
     ///
     /// Currently this upgrades MetaCubeX geosite/geoip/asn presets. Provider
@@ -630,6 +632,26 @@ pub struct ClashOptions {
     pub dns: Option<DnsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sniffer: Option<SnifferConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tun: Option<TunConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TunConfig {
+    #[serde(default = "default_true")]
+    pub enable: bool,
+    #[serde(default = "default_tun_stack")]
+    pub stack: String,
+    #[serde(default = "default_true")]
+    pub auto_route: bool,
+    #[serde(default = "default_true")]
+    pub auto_detect_interface: bool,
+    #[serde(default = "default_true")]
+    pub strict_route: bool,
+    #[serde(default = "default_tun_inet6_address")]
+    pub inet6_address: Vec<String>,
+    #[serde(default = "default_tun_dns_hijack")]
+    pub dns_hijack: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -713,11 +735,27 @@ impl Default for ClashOptions {
         Self {
             mixed_port: default_mixed_port(),
             allow_lan: false,
+            ipv6: true,
             mrs_rule_providers: false,
             log_level: default_log_level(),
             external_controller: default_external_controller(),
             dns: None,
             sniffer: None,
+            tun: None,
+        }
+    }
+}
+
+impl Default for TunConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            stack: default_tun_stack(),
+            auto_route: true,
+            auto_detect_interface: true,
+            strict_route: true,
+            inet6_address: default_tun_inet6_address(),
+            dns_hijack: default_tun_dns_hijack(),
         }
     }
 }
@@ -787,9 +825,19 @@ fn default_nameservers() -> Vec<String> {
         "https://8.8.4.4/dns-query#Proxy".into(),
     ]
 }
+fn default_tun_stack() -> String {
+    "mixed".into()
+}
+fn default_tun_inet6_address() -> Vec<String> {
+    vec!["fdfe:dcba:9877::1/126".into()]
+}
+fn default_tun_dns_hijack() -> Vec<String> {
+    vec!["any:53".into(), "tcp://any:53".into()]
+}
 fn default_sniff() -> BTreeMap<String, SniffProtocolConfig> {
     let mut m = BTreeMap::new();
     m.insert("TLS".into(), SniffProtocolConfig { ports: vec![443] });
+    m.insert("QUIC".into(), SniffProtocolConfig { ports: vec![443] });
     m
 }
 fn default_skip_domain() -> Vec<String> {

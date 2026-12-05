@@ -13,6 +13,18 @@ const LOCAL_REAL_IP_DNS_RULES: &[&str] = &[
     "DOMAIN-SUFFIX,home.arpa,real-ip",
 ];
 
+const DEFAULT_PRE_ANTI_LEAK_RULES: &[&str] = &[
+    "IP-CIDR6,::1/128,DIRECT,no-resolve",
+    "IP-CIDR6,::/0,REJECT,no-resolve",
+    "DST-PORT,3478,REJECT-DROP",
+    "DST-PORT,5349,REJECT-DROP",
+    "AND,((NETWORK,UDP),(DST-PORT,19302)),REJECT-DROP",
+    "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,stun)),REJECT-DROP",
+    "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),REJECT-DROP",
+];
+
+const DEFAULT_FALLBACK_UDP_REJECT_RULE: &str = "NETWORK,UDP,REJECT-DROP";
+
 /// Generate a complete Clash / Mihomo YAML config from pipeline output.
 pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     let mut config = Mapping::new();
@@ -24,6 +36,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         Value::Number(opts.mixed_port.into()),
     );
     insert_bool(&mut config, "allow-lan", opts.allow_lan);
+    insert_bool(&mut config, "ipv6", opts.ipv6);
     insert_str_val(&mut config, "mode", "rule");
     insert_str_val(&mut config, "log-level", &opts.log_level);
     insert_str_val(
@@ -31,6 +44,28 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         "external-controller",
         &opts.external_controller,
     );
+
+    // TUN (always emitted with anti-leak defaults)
+    {
+        let tun = opts.tun.as_ref().cloned().unwrap_or_default();
+        let mut tun_map = Mapping::new();
+        insert_bool(&mut tun_map, "enable", tun.enable);
+        insert_str_val(&mut tun_map, "stack", &tun.stack);
+        insert_bool(&mut tun_map, "auto-route", tun.auto_route);
+        insert_bool(
+            &mut tun_map,
+            "auto-detect-interface",
+            tun.auto_detect_interface,
+        );
+        insert_bool(&mut tun_map, "strict-route", tun.strict_route);
+        if !tun.inet6_address.is_empty() {
+            insert_string_seq(&mut tun_map, "inet6-address", &tun.inet6_address);
+        }
+        if !tun.dns_hijack.is_empty() {
+            insert_string_seq(&mut tun_map, "dns-hijack", &tun.dns_hijack);
+        }
+        config.insert(Value::String("tun".into()), Value::Mapping(tun_map));
+    }
 
     // Sniffer (always emitted with defaults)
     {
@@ -209,7 +244,10 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
 
     // Rule providers: http for remote, inline (with payload) for inlined content
     let mut rule_providers = Mapping::new();
-    let mut rules: Vec<Value> = Vec::new();
+    let mut rules: Vec<Value> = DEFAULT_PRE_ANTI_LEAK_RULES
+        .iter()
+        .map(|r| Value::String((*r).to_string()))
+        .collect();
 
     // Build a map of inline contents keyed by source (preserving order for duplicates)
     let mut inline_content: std::collections::HashMap<&str, std::collections::VecDeque<&str>> =
@@ -283,6 +321,9 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         )));
     }
 
+    // Catch unmatched UDP and any UDP skipped by nodes without UDP support before MATCH.
+    rules.push(Value::String(DEFAULT_FALLBACK_UDP_REJECT_RULE.to_string()));
+
     // Final / MATCH rule
     rules.push(Value::String(format!(
         "MATCH,{}",
@@ -337,11 +378,8 @@ fn rewrite_default_dns_policy(nameserver: &str, primary_proxy_group: Option<&str
     }
 }
 
-fn is_non_proxy_policy(policy: &str) -> bool {
-    matches!(
-        policy.to_ascii_uppercase().as_str(),
-        "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS"
-    )
+fn is_real_ip_policy(policy: &str) -> bool {
+    matches!(policy.to_ascii_uppercase().as_str(), "DIRECT" | "PASS")
 }
 
 fn build_fake_ip_filter(output: &PipelineOutput, resolved: &[ResolvedRuleEntry]) -> Vec<Value> {
@@ -357,7 +395,7 @@ fn build_fake_ip_filter(output: &PipelineOutput, resolved: &[ResolvedRuleEntry])
         if entry.behavior == RuleBehavior::IpCidr {
             continue;
         }
-        let action = if is_non_proxy_policy(&entry.requested_policy) {
+        let action = if is_real_ip_policy(&entry.requested_policy) {
             "real-ip"
         } else {
             "fake-ip"
@@ -368,7 +406,7 @@ fn build_fake_ip_filter(output: &PipelineOutput, resolved: &[ResolvedRuleEntry])
         )));
     }
 
-    let final_action = if is_non_proxy_policy(&output.request.final_policy) {
+    let final_action = if is_real_ip_policy(&output.request.final_policy) {
         "real-ip"
     } else {
         "fake-ip"

@@ -3543,7 +3543,7 @@
     "name": "STUN",
     "category": "System",
     "highlight": false,
-    "policy": "Proxy",
+    "policy": "REJECT",
     "tags": [
       "system"
     ]

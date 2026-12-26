@@ -185,6 +185,7 @@ label.src{cursor:pointer}
 .ts-card details[open] summary{margin-bottom:8px}
 .ts-card details .ts-grid{margin-bottom:0}
 @media(min-width:701px){.ts-grid .ts-chk{align-self:end;min-height:32px}} /* level with the input beside it */
+.fri>.ts-chk{flex:0 1 auto;align-self:end;min-height:32px}
 
 .ob{position:relative;margin-bottom:10px}
 .ob pre{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:10px 12px;padding-right:60px;font-size:.74rem;font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow-y:auto;color:var(--text);line-height:1.5}
@@ -265,7 +266,11 @@ label.src{cursor:pointer}
       </div>
       <div class="fri">
         <div><label for="dnsMode">DNS Mode</label><select id="dnsMode"><option value="fake-ip">fake-ip</option><option value="redir-host">redir-host</option></select></div>
+        <div><label for="ipv6Mode">IPv6 Mode</label><select id="ipv6Mode" title="Rule-based: IPv6 follows the rules. Strict Block: IPv6 is rejected. Unrestricted: fake-ip also returns IPv6 addresses."><option value="rule-based">Rule-based (default)</option><option value="strict-block">Strict Block</option><option value="unrestricted">Unrestricted</option></select></div>
+      </div>
+      <div class="fri">
         <div><label for="backendUrl">Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694"></div>
+        <div class="ts-chk" title="Adds support-x25519mlkem768: true to VLESS REALITY nodes, for servers on Xray v26 and later. A value from the subscription is kept."><input type="checkbox" id="realityMlkem" title="Adds support-x25519mlkem768: true to VLESS REALITY nodes, for servers on Xray v26 and later. A value from the subscription is kept." checked><label for="realityMlkem">REALITY X25519MLKEM768</label></div>
       </div>
       <div class="fnote" id="modeNote" hidden></div>
     </div>
@@ -429,6 +434,8 @@ function persistState(){
     finalPolicy:$('#finalPolicy').val(),
     mode:$('#mode').val(),
     dnsMode:$('#dnsMode').val(),
+    ipv6Mode:$('#ipv6Mode').val(),
+    realityMlkem:$('#realityMlkem').prop('checked'),
     backendUrl:$('#backendUrl').val(),
     subUrl:$('#subUrl').val(),
     tailscaleOutbounds:tsList,
@@ -470,6 +477,8 @@ function restoreSettings(s){
   pick('#finalPolicy',s.finalPolicy);
   pick('#mode',s.mode);
   pick('#dnsMode',s.dnsMode);
+  pick('#ipv6Mode',s.ipv6Mode);
+  $('#realityMlkem').prop('checked',s.realityMlkem!==false);
   if(typeof s.backendUrl==='string')$('#backendUrl').val(s.backendUrl);
   if(typeof s.subUrl==='string')$('#subUrl').val(s.subUrl);
 }
@@ -972,7 +981,7 @@ function splitSubs(value){
 function opts(){
   const subUrl=$('#subUrl').val().trim();
   const mode=$('#mode').val();
-  return{mode,dnsMode:$('#dnsMode').val(),inline:mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
+  return{mode,dnsMode:$('#dnsMode').val(),ipv6Mode:$('#ipv6Mode').val(),realityMlkem:$('#realityMlkem').prop('checked'),inline:mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){
@@ -985,6 +994,8 @@ function buildSimpleUrl(){
   if(o.inline)p.set('inline','true');
   if(o.mrs)p.set('mrs','true');
   p.set('dns',o.dnsMode);
+  if(o.ipv6Mode!=='rule-based')p.set('ipv6_mode',o.ipv6Mode);
+  if(!o.realityMlkem)p.set('reality_mlkem','false');
   tsObjs().forEach(e=>p.append('tailscale',tsSpec(e)));
 
   return o.base+'/convert?'+p.toString();
@@ -998,6 +1009,8 @@ function buildReqObj(){
   if(o.finalPolicy!=='DIRECT')req.final_policy=o.finalPolicy;
   req.clash_options={dns:{enhanced_mode:o.dnsMode}};
   if(o.mrs)req.clash_options.mrs_rule_providers=true;
+  if(o.ipv6Mode!=='rule-based')req.clash_options.ipv6_mode=o.ipv6Mode;
+  if(!o.realityMlkem)req.clash_options.reality_mlkem=false;
   if(tsList.length)req.tailscale_outbounds=tsObjs();
 
   return req;
@@ -1014,6 +1027,8 @@ function buildCli(){
   if(o.inline)parts.push('  --inline-rules');
   if(o.mrs)parts.push('  --mrs-rules');
   parts.push('  --dns-mode '+shQuote(o.dnsMode));
+  if(o.ipv6Mode!=='rule-based')parts.push('  --ipv6-mode '+shQuote(o.ipv6Mode));
+  if(!o.realityMlkem)parts.push('  --reality-mlkem false');
   if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+shQuote(o.finalPolicy));
   tsObjs().forEach(e=>parts.push('  --tailscale '+shQuote(tsSpec(e))));
 
@@ -1036,12 +1051,12 @@ async function encodeQ(req){
 const MAX_JSON=512*1024;               // the backend's MAX_DECOMPRESSED_Q_LEN
 const NOT_OURS='Not an ssconv /convert URL. Paste raw subscriptions into Subscription Source(s).';
 const REQUEST_KEYS=['subscriptions','rule_sets','final_policy','clash_options','tailscale_outbounds','tailscale','proxy_groups'];
-const QUERY_KEYS=['sub','rules','final','tailscale','dns','dns_mode','mrs','mrs_rule_providers','inline'];
+const QUERY_KEYS=['sub','rules','final','tailscale','dns','dns_mode','mrs','mrs_rule_providers','inline','ipv6_mode','ipv6-mode','reality_mlkem','reality-mlkem'];
 // Request fields without a control here, with the backend's defaults (a test in src/http.rs compares them)
 const FIXED_OPTIONS={
   "proxy_groups":[{"name":"Proxy","type":"select","extra_proxies":["DIRECT"]},{"name":"Auto","type":"url-test","url":"http://www.gstatic.com/generate_204","interval":300}],
   "clash_options":{"mixed_port":7890,"allow_lan":false,"ipv6":true,"log_level":"info","external_controller":"127.0.0.1:9090","sniffer":null,"tun":null},
-  "dns":{"enable":true,"listen":"127.0.0.1:1053","ipv6":false,"use_hosts":false,"fake_ip_range":"198.18.0.1/16","default_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"proxy_server_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"direct_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"nameserver":["https://1.1.1.1/dns-query#Proxy","https://1.0.0.1/dns-query#Proxy","https://8.8.8.8/dns-query#Proxy","https://8.8.4.4/dns-query#Proxy"]}
+  "dns":{"enable":true,"listen":"127.0.0.1:1053","ipv6":true,"use_hosts":false,"fake_ip_range":"198.18.0.1/16","fake_ip_range6":null,"default_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"proxy_server_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"direct_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"nameserver":["https://1.1.1.1/dns-query#Proxy","https://1.0.0.1/dns-query#Proxy","https://8.8.8.8/dns-query#Proxy","https://8.8.4.4/dns-query#Proxy"]}
 };
 const TS_ALIASES={extra_cidrs:'cidrs',subnets:'cidrs',extra_domains:'domains'};
 const tsKey=k=>{k=k.trim().toLowerCase().replace(/-/g,'_');return TS_ALIASES[k]||k};
@@ -1091,6 +1106,7 @@ function parseRequest(json){
 function queryRequest(p){
   const list=(k,sep)=>p.getAll(k).join(sep).split(sep).map(s=>s.trim()).filter(Boolean);
   const on=(...ks)=>ks.some(k=>/^(true|1)$/.test(p.get(k)??''));
+  const flag=v=>/^(true|1)$/i.test(v)?true:/^(false|0)$/i.test(v)?false:v?.trim()||null; // other values are reported later
   const cut=(s,at,rest)=>{const i=s.indexOf(at);return i<0?[s,rest]:[s.slice(0,i).trim(),s.slice(i+1).trim()]};
   return{
     subscriptions:list('sub','|'),
@@ -1098,7 +1114,11 @@ function queryRequest(p){
     final_policy:p.get('final'),
     inline:on('inline'),
     proxy_groups:p.get('groups')?list('groups',',').map(g=>{const [name,type]=cut(g,':');return{name,type}}):null,
-    clash_options:{mrs_rule_providers:on('mrs','mrs_rule_providers'),mixed_port:p.has('port')?+p.get('port'):null,dns:{enhanced_mode:p.get('dns')??p.get('dns_mode')}},
+    clash_options:{
+      mrs_rule_providers:on('mrs','mrs_rule_providers'),mixed_port:p.has('port')?+p.get('port'):null,
+      ipv6_mode:p.get('ipv6_mode')??p.get('ipv6-mode'),reality_mlkem:flag(p.get('reality_mlkem'))??flag(p.get('reality-mlkem')),
+      dns:{enhanced_mode:p.get('dns')??p.get('dns_mode')}
+    },
     tailscale_outbounds:tsSpecs(p.getAll('tailscale').join('\n'))
   };
 }
@@ -1130,6 +1150,7 @@ function tsCard(o,lost){
   for(const [key,v] of Object.entries(o)){
     const k=tsKey(key);
     if(v==null||v==='')continue;
+    if((TS_LISTS.includes(k)?[v].flat():[v]).some(x=>typeof x==='object')){lost.add(Object.hasOwn(TS_DEFAULTS,k)?k:'unknown Tailscale fields');continue}
     const flag=/^(true|1|yes|on)$/i.test(v)?true:/^(false|0|no|off)$/i.test(v)?false:null;
     if(TS_LISTS.includes(k))t[k]=[t[k],...(Array.isArray(v)?v:String(v).split('|'))].filter(Boolean).join(', ');
     else if(k==='include_in_proxy_group'&&flag!==null)t[k]=String(flag);
@@ -1159,90 +1180,106 @@ function rowsFrom(rules){
 
 const count=(n,what)=>n+' '+what+(n===1?'':'s');
 
-// Validates upfront, then applies the imported configuration atomically (never mutating state on error).
+// Plain text of a request value; lists and objects have none
+const plain=v=>v==null||typeof v==='object'?'':String(v);
+
+// Applies a request and never throws. The settings always apply; rules and Tailscale outbounds are each
+// taken completely or not at all, and what is not taken keeps its current state.
 function applyRequest(req,base){
-  const notes=[],lost=new Set(),odd=new Set(),bad=[],J=JSON.stringify;
-  const some=list=>list.slice(0,3).join(', ')+(list.length>3?', \u2026':'');
+  const notes=[],lost=new Set(),odd=new Set(),bad=new Set(),J=JSON.stringify;
+  const some=list=>list.slice(0,3).join(', ')+(list.length>3?' and '+(list.length-3)+' more':'');
   const clash=req.clash_options??{},dns=clash.dns??{};
-
-  const rawTs=req.tailscale_outbounds??req.tailscale??[];
-  if(rawTs.length>TS_MAX)throw Error('Too many Tailscale outbounds (max '+TS_MAX+').');
-  const outbounds=rawTs.map((o,i)=>{
-    if(!o||typeof o!=='object'||Array.isArray(o))throw Error('Invalid Tailscale outbound #'+(i+1)+'.');
-    return tsCard(o,lost);
-  });
-
-  const dnsMode=dns.enhanced_mode??'fake-ip';
-  if(!['fake-ip','redir-host'].includes(dnsMode))throw Error('Unsupported DNS mode: '+dnsMode+'.');
 
   const entries=req.rule_sets??[],seen=new Set(),rawRules=[];
   let repeated=0;
   for(const r of entries){
-    const source=String(r?.source??'').trim(),{id}=parseSource(source);
+    const source=plain(r?.source).trim(),{id}=parseSource(source);
     // `behavior` only matters for URLs, which are always classical here
-    if(!id||(isUrl(id)&&(r.behavior??'classical')!=='classical'))bad.push(source.slice(0,60)||'(empty)');
+    if(!id||(isUrl(id)&&(r.behavior??'classical')!=='classical'))bad.add(source.slice(0,60)||'(empty)');
     else if(seen.has(id))repeated++; // the first match wins, so duplicates never applied
-    else{seen.add(id);rawRules.push({id,policy:String(r.policy||'Proxy')})}
+    else{seen.add(id);rawRules.push({id,policy:plain(r.policy)||'Proxy'})}
   }
-  if(bad.length){
-    const legacy=bad.some(s=>/^(clash|surge|loon|quantumultx|shadowrocket|adguard)\s*:/i.test(s));
-    throw Error('Unsupported rule'+(bad.length>1?'s':'')+': '+some(bad)+(legacy?' (use geosite: or geoip: instead).':'.'));
-  }
-  if(rawRules.length>MAX_SOURCES)throw Error('Too many rule sources ('+rawRules.length+', max '+MAX_SOURCES+').');
+  // A few valid rules of a longer list would route differently, so one bad rule rejects them all
+  const rulesFailed=bad.size>0||rawRules.length>MAX_SOURCES;
+  if(bad.size){
+    const legacy=[...bad].some(s=>/^(clash|surge|loon|quantumultx|shadowrocket|adguard)\s*:/i.test(s));
+    notes.push('Unsupported rule'+(bad.size>1?'s':'')+': '+some([...bad])+(legacy?' (use geosite: or geoip: instead).':'.'));
+  }else if(rulesFailed)notes.push('Too many rule sources ('+rawRules.length+', max '+MAX_SOURCES+').');
+
+  const rawTs=req.tailscale_outbounds??req.tailscale??[],badTs=rawTs.findIndex(o=>!o||typeof o!=='object'||Array.isArray(o));
+  const tsFailed=rawTs.length>TS_MAX||badTs>=0;
+  if(tsFailed)notes.push('Tailscale outbounds not imported ('+(rawTs.length>TS_MAX?rawTs.length+', max '+TS_MAX:'#'+(badTs+1)+' is invalid')+').');
+  const outbounds=tsFailed?[]:rawTs.map(o=>tsCard(o,lost));
 
   const group=g=>J([g?.name,g?.type,g?.filter??null,g?.extra_proxies??[],g?.url??null,g?.interval??null,g?.tolerance??null,!!g?.policy_only]);
   if(req.proxy_groups&&J(req.proxy_groups.map(group))!==J(FIXED_OPTIONS.proxy_groups.map(group)))lost.add('proxy_groups');
   for(const [have,want] of [[clash,FIXED_OPTIONS.clash_options],[dns,FIXED_OPTIONS.dns]])
     Object.keys(want).forEach(k=>{if(have[k]!=null&&J(have[k])!==J(want[k]))lost.add((have===dns?'dns.':'')+k)});
+  // The first value is the default
+  const choice=(name,v,values)=>{
+    if(v==null||values.includes(v))return v??values[0];
+    lost.add(name);
+    return values[0];
+  };
+  const dnsMode=choice('dns.enhanced_mode',dns.enhanced_mode,['fake-ip','redir-host']);
+  const ipv6Mode=choice('ipv6_mode',clash.ipv6_mode,['rule-based','strict-block','unrestricted']);
+  const realityMlkem=choice('reality_mlkem',clash.reality_mlkem,[true,false]);
 
   // Leave a name blank if the numbering gives the same one
   const names=tsNames(outbounds);
   outbounds.forEach(o=>{if(/^tailscale(-\d+)?$/.test(o.name))o.name=''});
   if(J(tsNames(outbounds))!==J(names))outbounds.forEach((o,i)=>{o.name=names[i]});
 
-  const policies=[...POLICIES,...RARE_POLICIES,...(outbounds.length?['Tailscale']:[])];
+  const hasTs=(tsFailed?tsList:outbounds).length>0,policies=[...POLICIES,...RARE_POLICIES,'Tailscale'];
+  let tsReset=false;
   const policyOf=p=>{
     const known=policies.find(k=>k.toLowerCase()===p.toLowerCase());
     if(!known)odd.add(p);
-    return known??'Proxy';
+    if(known!=='Tailscale'||hasTs)return known??'Proxy';
+    tsReset=true;
+    return'Proxy';
   };
 
-  const list=rawRules.map(r=>({id:r.id,policy:policyOf(r.policy)}));
+  const list=rulesFailed?[]:rawRules.map(r=>({id:r.id,policy:policyOf(r.policy)}));
   const inline=entries.filter(r=>r?.inline===true).length;
   const mode=req.inline||(inline&&inline===entries.length)?'inline':clash.mrs_rule_providers===true?'mrs':'provider';
-  if(inline&&mode!=='inline')lost.add('per-rule inline');
-  const final=policyOf(String(req.final_policy||'DIRECT'));
+  if(inline&&mode!=='inline'&&!rulesFailed)lost.add('per-rule inline');
+  const final=policyOf(plain(req.final_policy)||'DIRECT');
 
-  if(repeated)notes.push('Dropped '+count(repeated,'repeated rule')+'.');
-  if(odd.size)notes.push('Unknown policy set to Proxy: '+some([...odd])+'.');
   const rows=rowsFrom(list),keptRules=!rows.length&&selected.size>0;
+  if(keptRules&&!hasTs&&[...selected.values()].some(v=>v.policy==='Tailscale'))tsReset=true;
+  if(repeated&&!rulesFailed)notes.push('Dropped '+count(repeated,'repeated rule')+'.');
+  if(odd.size)notes.push('Unknown policy set to Proxy: '+some([...odd])+'.');
+  if(!hasTs&&tsList.length)notes.push('Removed '+count(tsList.length,'Tailscale outbound')+'.'); // auth keys go with them
+  if(tsReset)notes.push('Tailscale policy set to Proxy.');
   if(list.some((r,i)=>i&&!isIp(r.id)&&isIp(list[i-1].id)))notes.push('IP rules moved after Site rules.');
   if(lost.size)notes.push('Not imported: '+[...lost].join(', ')+'.');
 
   // Outbounds first: the Tailscale policy option only exists while there are some
-  restoreTs(outbounds);
+  if(!tsFailed)restoreTs(outbounds);
   if(rows.length)selected=new Map(rows);
-  else syncTsPolicy();
   offerFinal(final);
   $('#finalPolicy').val(final);
   $('#mode').val(mode);
   $('#dnsMode').val(dnsMode);
+  $('#ipv6Mode').val(ipv6Mode);
+  $('#realityMlkem').prop('checked',realityMlkem);
   // `|` separates subscriptions in the field and in the query URL
-  $('#subUrl').val((req.subscriptions??[]).map(u=>String(u).trim().replace(/\|/g,'%7C')).filter(Boolean).join('\n'));
+  $('#subUrl').val((req.subscriptions??[]).map(u=>plain(u).trim().replace(/\|/g,'%7C')).filter(Boolean).join('\n'));
   if(base)$('#backendUrl').val(base);
   render();gen();
-  return{notes,keptRules};
+  return{notes,keptRules,outbounds:outbounds.length};
 }
 
 async function importConfig(){
   const $i=$('#importInput'),say=(msg,cls)=>$('#importMsg').prop('hidden',false).attr('class',cls||'').text(msg);
   try{
     if(!loaded)throw Error('Rule catalog not loaded.');
-    const {req,base}=await readImport($i.val()),{notes,keptRules}=applyRequest(req,base);
+    const {req,base}=await readImport($i.val()),{notes,keptRules,outbounds}=applyRequest(req,base);
     const done=[];
     if(!keptRules)done.push(count(selected.size,'rule'));
     done.push(count(splitSubs($('#subUrl').val()).length,'subscription'));
-    if(tsList.length)done.push(count(tsList.length,'Tailscale outbound'));
+    if(outbounds)done.push(count(outbounds,'Tailscale outbound'));
     say(['Imported '+done.join(', ')+(keptRules?' (kept current rules)':'')+'.',...notes].join(' '),notes.length?'warn':'');
     $i.val('').attr('aria-invalid',null);
   }catch(e){say(e.message,'bad');$i.attr('aria-invalid','true').trigger('focus')}
@@ -1306,7 +1343,7 @@ function bindEvents(){
   $('#customOpen').on('click',toggleCustomForm);
   $('#customForm').on('submit',e=>{e.preventDefault();if(addCustom($('#customInput').val()))$('#customInput').val('').trigger('focus')});
   $('#mode').on('change',()=>{updateNote();gen()});
-  $('#dnsMode').on('change',gen);
+  $('#dnsMode,#ipv6Mode,#realityMlkem').on('change',gen);
   $('#subUrl,#finalPolicy,#backendUrl').on('change input',gen);
   $('#chkAll').on('click',selCheckAll);
   $('#chkNone').on('click',selCheckNone);

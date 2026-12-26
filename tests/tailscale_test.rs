@@ -16,7 +16,9 @@ const SS_LINK: &str = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@server1.example.com:8388
 const TROJAN_LINK: &str =
     "trojan://mypassword@server2.example.com:443?sni=example.com#Trojan-Server";
 
-/// The built-in rule that must directly follow the Tailscale rules.
+/// The first built-in rule after the Tailscale rules, unless IPv6 is blocked.
+const FIRST_STUN_RULE: &str = "DST-PORT,3478,STUN";
+/// With `ipv6_mode: strict-block`, the built-in rule that must directly follow the Tailscale rules.
 const IPV6_REJECT: &str = "IP-CIDR6,::/0,REJECT,no-resolve";
 
 // ---------------------------------------------------------------------------
@@ -143,12 +145,12 @@ impl Config {
         string_list(&self.0["rules"])
     }
 
-    /// The rules generated for Tailscale: everything between the two built-in IPv6 rules.
+    /// The rules generated for Tailscale: everything between the loopback and the first STUN rule.
     #[track_caller]
     fn tailscale_rules(&self) -> Vec<String> {
         let rules = self.rules();
         assert_eq!(rules[0], "IP-CIDR6,::1/128,DIRECT,no-resolve");
-        let end = rules.iter().position(|r| r == IPV6_REJECT).unwrap();
+        let end = rules.iter().position(|r| r == FIRST_STUN_RULE).unwrap();
         rules[1..end].to_vec()
     }
 
@@ -506,7 +508,19 @@ fn capturing_rule_sets() -> Vec<RuleSetSource> {
 
 #[test]
 fn test_rules_for_one_outbound() {
+    check_rules_for_one_outbound(Ipv6Mode::default(), FIRST_STUN_RULE);
+}
+
+/// A tailnet's IPv6 addresses must stay reachable when all other IPv6 is rejected.
+#[test]
+fn test_tailscale_rules_come_before_the_ipv6_reject() {
+    check_rules_for_one_outbound(Ipv6Mode::StrictBlock, IPV6_REJECT);
+}
+
+#[track_caller]
+fn check_rules_for_one_outbound(ipv6_mode: Ipv6Mode, next_rule: &str) {
     let mut without = request(vec![]);
+    without.clash_options.ipv6_mode = ipv6_mode;
     without.rule_sets = capturing_rule_sets();
     let mut with = without.clone();
     with.tailscale_outbounds = vec![routed(
@@ -531,13 +545,13 @@ fn test_rules_for_one_outbound() {
         "DOMAIN-SUFFIX,ts.net,Tailscale",
         "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
         "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
-        IPV6_REJECT,
+        next_rule,
     ];
     assert_eq!(rules[..expected_start.len()], expected_start);
 
-    // Everything from the IPv6 reject on is what the same request produces without Tailscale.
+    // Everything after the Tailscale rules is what the same request produces without Tailscale.
     let plain = generate(without).rules();
-    assert_eq!(plain[1], IPV6_REJECT);
+    assert_eq!(plain[1], next_rule);
     assert_eq!(rules[expected_start.len() - 1..], plain[1..]);
 
     let tail = &rules[rules.len() - 5..];

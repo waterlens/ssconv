@@ -451,6 +451,28 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
         req.clash_options.dns = Some(dns);
     }
 
+    if let Some(mode) = params.get("ipv6_mode").or_else(|| params.get("ipv6-mode")) {
+        req.clash_options.ipv6_mode = mode
+            .parse::<Ipv6Mode>()
+            .map_err(SsconvError::InvalidRequest)?;
+    }
+
+    if let Some(value) = ["reality_mlkem", "reality-mlkem"]
+        .iter()
+        .filter_map(|key| params.get(*key))
+        .find(|value| !value.trim().is_empty())
+    {
+        req.clash_options.reality_mlkem = match value.to_ascii_lowercase().as_str() {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => {
+                return Err(SsconvError::InvalidRequest(format!(
+                    "invalid reality_mlkem '{value}'; expected true or false"
+                )));
+            }
+        };
+    }
+
     // Proxy groups from simple param: "name:type,name:type"
     // Parsed before rules so rules without explicit `>policy` default to the primary group.
     if let Some(groups) = params.get("groups") {
@@ -692,6 +714,74 @@ mod tests {
 
         let err = parse_from_query(&params).unwrap_err().to_string();
         assert!(err.contains("expected fake-ip or redir-host"));
+    }
+
+    fn clash_options(query: &[(&str, &str)]) -> Result<ClashOptions> {
+        let pairs: Vec<_> = query
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        parse_from_query_pairs(&pairs).map(|req| req.clash_options)
+    }
+
+    #[test]
+    fn test_parse_ipv6_mode_query() {
+        assert_eq!(clash_options(&[]).unwrap(), ClashOptions::default());
+        for mode in [
+            Ipv6Mode::RuleBased,
+            Ipv6Mode::StrictBlock,
+            Ipv6Mode::Unrestricted,
+        ] {
+            for key in ["ipv6_mode", "ipv6-mode"] {
+                let opts = clash_options(&[(key, mode.as_str())]).unwrap();
+                assert_eq!(opts.ipv6_mode, mode);
+            }
+        }
+        let both = [("ipv6_mode", "strict-block"), ("ipv6-mode", "unrestricted")];
+        assert_eq!(
+            clash_options(&both).unwrap().ipv6_mode,
+            Ipv6Mode::StrictBlock
+        );
+        for bad in ["", " ", "strict", "Strict-Block", "strict_block"] {
+            for key in ["ipv6_mode", "ipv6-mode"] {
+                let err = clash_options(&[(key, bad)]).unwrap_err();
+                assert!(matches!(err, SsconvError::InvalidRequest(_)), "{bad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_reality_mlkem_query() {
+        assert!(clash_options(&[]).unwrap().reality_mlkem);
+        for (value, expected) in [
+            ("true", true),
+            ("TRUE", true),
+            ("1", true),
+            ("false", false),
+            ("False", false),
+            ("0", false),
+            ("", true),
+            (" ", true),
+        ] {
+            for key in ["reality_mlkem", "reality-mlkem"] {
+                let opts = clash_options(&[(key, value)]).unwrap();
+                assert_eq!(opts.reality_mlkem, expected, "{key}={value:?}");
+            }
+        }
+        for (query, expected) in [
+            ([("reality_mlkem", "0"), ("reality-mlkem", "1")], false),
+            ([("reality_mlkem", "1"), ("reality-mlkem", "0")], true),
+            // Blank counts as omitted, so the other spelling is the only one given.
+            ([("reality_mlkem", ""), ("reality-mlkem", "0")], false),
+        ] {
+            assert_eq!(clash_options(&query).unwrap().reality_mlkem, expected);
+        }
+        for bad in ["yes", "off", "2", "null"] {
+            for key in ["reality_mlkem", "reality-mlkem"] {
+                let err = clash_options(&[(key, bad)]).unwrap_err();
+                assert!(matches!(err, SsconvError::InvalidRequest(_)), "{bad:?}");
+            }
+        }
     }
 
     #[test]

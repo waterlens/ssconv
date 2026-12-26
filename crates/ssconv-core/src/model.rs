@@ -243,12 +243,21 @@ pub struct VlessConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RealityOpts {
+    #[serde(alias = "public-key")]
     pub public_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", alias = "short-id")]
     pub short_id: Option<String>,
     /// Spider-X path for Reality camouflage
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", alias = "spider-x")]
     pub spider_x: Option<String>,
+    /// Post-quantum X25519MLKEM768 key share; None when the node does not say
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "support-x25519mlkem768",
+        alias = "support_x25519mlkem768"
+    )]
+    pub support_x25519mlkem768: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -619,6 +628,11 @@ pub struct ClashOptions {
     pub allow_lan: bool,
     #[serde(default = "default_true")]
     pub ipv6: bool,
+    #[serde(default)]
+    pub ipv6_mode: Ipv6Mode,
+    /// Turn on the X25519MLKEM768 key share for VLESS REALITY nodes that do not set it themselves
+    #[serde(default = "default_true")]
+    pub reality_mlkem: bool,
     /// Prefer precompiled MRS files for compatible remote rule providers.
     ///
     /// Currently this upgrades MetaCubeX geosite/geoip/asn presets. Provider
@@ -636,6 +650,44 @@ pub struct ClashOptions {
     pub sniffer: Option<SnifferConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tun: Option<TunConfig>,
+}
+
+/// How the generated DNS settings and rules treat IPv6 traffic.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Ipv6Mode {
+    /// Resolve AAAA records and let the rules decide
+    #[default]
+    RuleBased,
+    /// Resolve no AAAA records and reject all IPv6 but loopback and Tailscale
+    StrictBlock,
+    /// Also hand out IPv6 Fake-IPs
+    Unrestricted,
+}
+
+impl Ipv6Mode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::RuleBased => "rule-based",
+            Self::StrictBlock => "strict-block",
+            Self::Unrestricted => "unrestricted",
+        }
+    }
+}
+
+impl std::str::FromStr for Ipv6Mode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "rule-based" => Ok(Self::RuleBased),
+            "strict-block" => Ok(Self::StrictBlock),
+            "unrestricted" => Ok(Self::Unrestricted),
+            _ => Err(format!(
+                "unknown IPv6 mode '{value}'; expected rule-based, strict-block, or unrestricted"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -656,13 +708,17 @@ pub struct TunConfig {
     pub dns_hijack: Vec<String>,
 }
 
+/// IPv6 Fake-IP range for `unrestricted`: the IPv6 benchmarking prefix (RFC 5180), counterpart of
+/// `198.18.0.0/15`. A `fc00::/7` range would trigger Chromium's Local Network Access prompts.
+pub const DEFAULT_FAKE_IP_RANGE6: &str = "2001:2::1/64";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DnsConfig {
     #[serde(default = "default_true")]
     pub enable: bool,
     #[serde(default = "default_dns_listen")]
     pub listen: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub ipv6: bool,
     #[serde(default)]
     pub use_hosts: bool,
@@ -670,6 +726,8 @@ pub struct DnsConfig {
     pub enhanced_mode: DnsMode,
     #[serde(default = "default_fake_ip_range")]
     pub fake_ip_range: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fake_ip_range6: Option<String>,
     #[serde(default = "default_default_nameservers")]
     pub default_nameserver: Vec<String>,
     #[serde(default = "default_proxy_server_nameservers")]
@@ -738,6 +796,8 @@ impl Default for ClashOptions {
             mixed_port: default_mixed_port(),
             allow_lan: false,
             ipv6: true,
+            ipv6_mode: Ipv6Mode::default(),
+            reality_mlkem: true,
             mrs_rule_providers: false,
             log_level: default_log_level(),
             external_controller: default_external_controller(),
@@ -767,10 +827,11 @@ impl Default for DnsConfig {
         Self {
             enable: true,
             listen: default_dns_listen(),
-            ipv6: false,
+            ipv6: true,
             use_hosts: false,
             enhanced_mode: DnsMode::default(),
             fake_ip_range: default_fake_ip_range(),
+            fake_ip_range6: None,
             default_nameserver: default_default_nameservers(),
             proxy_server_nameserver: default_proxy_server_nameservers(),
             direct_nameserver: default_direct_nameservers(),
@@ -1205,6 +1266,63 @@ pub fn tailscale_state_dir_key(dir: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn test_ipv6_mode_round_trip() {
+        for (mode, text) in [
+            (Ipv6Mode::RuleBased, "rule-based"),
+            (Ipv6Mode::StrictBlock, "strict-block"),
+            (Ipv6Mode::Unrestricted, "unrestricted"),
+        ] {
+            assert_eq!(mode.as_str(), text);
+            assert_eq!(text.parse(), Ok(mode));
+            assert_eq!(serde_json::to_value(mode).unwrap(), text);
+            assert_eq!(
+                serde_json::from_value::<Ipv6Mode>(json!(text)).unwrap(),
+                mode
+            );
+        }
+        let err = "off".parse::<Ipv6Mode>().unwrap_err();
+        for text in ["'off'", "rule-based", "strict-block", "unrestricted"] {
+            assert!(err.contains(text), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_clash_options_defaults_for_old_requests() {
+        let opts: ClashOptions =
+            serde_json::from_value(json!({"mixed_port": 7890, "dns": {}})).unwrap();
+        assert_eq!(opts.ipv6_mode, Ipv6Mode::RuleBased);
+        assert!(opts.reality_mlkem);
+        assert_eq!(opts.dns, Some(DnsConfig::default()));
+        let dns = opts.dns.as_ref().unwrap();
+        assert!(dns.ipv6);
+        assert_eq!(dns.fake_ip_range6, None);
+
+        let value = serde_json::to_value(&opts).unwrap();
+        assert_eq!(value["ipv6_mode"], "rule-based");
+        assert_eq!(value["reality_mlkem"], true);
+        assert!(value["dns"].get("fake_ip_range6").is_none());
+    }
+
+    #[test]
+    fn test_reality_opts_accept_both_spellings() {
+        let expected = RealityOpts {
+            public_key: "k".into(),
+            short_id: Some("s".into()),
+            spider_x: Some("x".into()),
+            support_x25519mlkem768: Some(false),
+        };
+        for value in [
+            serde_json::to_value(&expected).unwrap(),
+            json!({"public-key": "k", "short-id": "s", "spider-x": "x", "support_x25519mlkem768": false}),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<RealityOpts>(value).unwrap(),
+                expected
+            );
+        }
+    }
 
     fn outbound() -> TailscaleOutboundConfig {
         TailscaleOutboundConfig::default()

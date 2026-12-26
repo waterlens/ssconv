@@ -496,6 +496,10 @@ fn test_vless_reality_yaml() {
         reality.get("short-id").unwrap().as_str().unwrap(),
         "abcd1234"
     );
+    assert_eq!(
+        reality.get("support-x25519mlkem768").unwrap().as_bool(),
+        Some(true)
+    );
 }
 
 #[test]
@@ -1197,7 +1201,8 @@ fn test_generated_config_includes_dns_defaults() {
         dns.get("listen").unwrap().as_str().unwrap(),
         "127.0.0.1:1053"
     );
-    assert!(!dns.get("ipv6").unwrap().as_bool().unwrap());
+    assert!(dns.get("ipv6").unwrap().as_bool().unwrap());
+    assert!(dns.get("fake-ip-range6").is_none());
     assert!(!dns.get("use-hosts").unwrap().as_bool().unwrap());
     assert_eq!(
         dns.get("enhanced-mode").unwrap().as_str().unwrap(),
@@ -1394,10 +1399,9 @@ proxies:
         .collect();
 
     assert_eq!(
-        &rules[..12],
+        &rules[..11],
         &[
             "IP-CIDR6,::1/128,DIRECT,no-resolve",
-            "IP-CIDR6,::/0,REJECT,no-resolve",
             "DST-PORT,3478,STUN",
             "DST-PORT,5349,STUN",
             "AND,((NETWORK,UDP),(DST-PORT,19302)),STUN",
@@ -1410,10 +1414,10 @@ proxies:
             "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),REJECT-DROP",
         ]
     );
-    assert_eq!(rules[12], "RULE-SET,geosite-cn,CN");
-    assert_eq!(rules[13], "RULE-SET,geosite-google,Google");
-    assert_eq!(rules[14], "NETWORK,UDP,REJECT-DROP");
-    assert_eq!(rules[15], "MATCH,DIRECT");
+    assert_eq!(rules[11], "RULE-SET,geosite-cn,CN");
+    assert_eq!(rules[12], "RULE-SET,geosite-google,Google");
+    assert_eq!(rules[13], "NETWORK,UDP,REJECT-DROP");
+    assert_eq!(rules[14], "MATCH,DIRECT");
 
     // Backwards-compatible deserialization of requests omitting ipv6 and tun
     let legacy: ConversionRequest = serde_json::from_str(r#"{"clash_options":{}}"#).unwrap();
@@ -1483,6 +1487,7 @@ fn test_redir_host_mode_omits_fake_ip_configuration() {
 
     assert_eq!(dns["enhanced-mode"].as_str(), Some("redir-host"));
     assert!(dns.get("fake-ip-range").is_none());
+    assert!(dns.get("fake-ip-range6").is_none());
     assert!(dns.get("fake-ip-filter-mode").is_none());
     assert!(dns.get("fake-ip-filter").is_none());
     assert!(dns.get("proxy-server-nameserver").is_some());

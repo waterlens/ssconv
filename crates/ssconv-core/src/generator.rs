@@ -26,7 +26,6 @@ const TAILSCALE_DEFAULT_CIDRS: &[&str] = &["100.64.0.0/10", "fd7a:115c:a1e0::/48
 
 const DEFAULT_PRE_ANTI_LEAK_RULES: &[&str] = &[
     "IP-CIDR6,::1/128,DIRECT,no-resolve",
-    "IP-CIDR6,::/0,REJECT,no-resolve",
     "DST-PORT,3478,STUN",
     "DST-PORT,5349,STUN",
     "AND,((NETWORK,UDP),(DST-PORT,19302)),STUN",
@@ -40,6 +39,9 @@ const DEFAULT_PRE_ANTI_LEAK_RULES: &[&str] = &[
     "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,stun)),REJECT-DROP",
     "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),REJECT-DROP",
 ];
+
+/// Only in `strict-block`
+const IPV6_REJECT_RULE: &str = "IP-CIDR6,::/0,REJECT,no-resolve";
 
 const DEFAULT_FALLBACK_UDP_REJECT_RULE: &str = "NETWORK,UDP,REJECT-DROP";
 
@@ -271,7 +273,12 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         let mut dns_map = Mapping::new();
         insert_bool(&mut dns_map, "enable", dns.enable);
         insert_str_val(&mut dns_map, "listen", &dns.listen);
-        insert_bool(&mut dns_map, "ipv6", dns.ipv6);
+        let dns_ipv6 = match opts.ipv6_mode {
+            Ipv6Mode::RuleBased => dns.ipv6,
+            Ipv6Mode::StrictBlock => false,
+            Ipv6Mode::Unrestricted => opts.ipv6,
+        };
+        insert_bool(&mut dns_map, "ipv6", dns_ipv6);
         insert_bool(&mut dns_map, "use-hosts", dns.use_hosts);
         insert_str_val(&mut dns_map, "enhanced-mode", dns.enhanced_mode.as_str());
         insert_string_seq(&mut dns_map, "default-nameserver", &dns.default_nameserver);
@@ -294,6 +301,18 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
 
         if dns.enhanced_mode == DnsMode::FakeIp {
             insert_str_val(&mut dns_map, "fake-ip-range", &dns.fake_ip_range);
+            let custom_range6 = dns
+                .fake_ip_range6
+                .as_deref()
+                .filter(|range| !range.trim().is_empty());
+            let fake_ip_range6 = match opts.ipv6_mode {
+                // Without a range, proxied domains get IPv4 Fake-IPs only, while `real-ip` ones
+                // still resolve their AAAA records.
+                Ipv6Mode::RuleBased => custom_range6,
+                Ipv6Mode::StrictBlock => None,
+                Ipv6Mode::Unrestricted => custom_range6.or(Some(DEFAULT_FAKE_IP_RANGE6)),
+            };
+            insert_non_blank(&mut dns_map, "fake-ip-range6", fake_ip_range6);
             insert_str_val(&mut dns_map, "fake-ip-filter-mode", "rule");
             dns_map.insert(
                 Value::String("fake-ip-filter".into()),
@@ -305,7 +324,11 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     }
 
     // Proxies
-    let mut proxies: Vec<Value> = output.nodes.iter().map(proxy_to_value).collect();
+    let mut proxies: Vec<Value> = output
+        .nodes
+        .iter()
+        .map(|node| proxy_to_value(node, opts.reality_mlkem))
+        .collect();
     let state_dirs = tailscale_state_dirs(tailscale_outbounds, &output.nodes);
     proxies.extend(
         tailscale_outbounds
@@ -337,8 +360,11 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
             })
         })
         .collect();
+    // Both go after the loopback rule, and tailnet IPv6 has to match before `::/0` is rejected.
+    if opts.ipv6_mode == Ipv6Mode::StrictBlock {
+        rules.insert(1, Value::String(IPV6_REJECT_RULE.to_string()));
+    }
     if let Some(group) = tailscale_group {
-        // After the loopback rule, but before `::/0` is rejected.
         let tailscale_rules = tailscale_rules(tailscale_outbounds, group)?;
         rules.splice(1..1, tailscale_rules.into_iter().map(Value::String));
     }
@@ -920,7 +946,7 @@ fn emit_h2_opts(map: &mut Mapping, h2: &H2Opts) {
 // Proxy → YAML Value
 // ---------------------------------------------------------------------------
 
-fn proxy_to_value(node: &ProxyNode) -> Value {
+fn proxy_to_value(node: &ProxyNode, reality_mlkem: bool) -> Value {
     if let Some(value) = proxy_mapping_value(&node.protocol) {
         return Value::Mapping(value.clone());
     }
@@ -935,7 +961,7 @@ fn proxy_to_value(node: &ProxyNode) -> Value {
         ProxyProtocol::Shadowsocks(ss) => emit_ss(&mut map, ss),
         ProxyProtocol::Vmess(v) => emit_vmess(&mut map, v),
         ProxyProtocol::Trojan(t) => emit_trojan(&mut map, t),
-        ProxyProtocol::Vless(v) => emit_vless(&mut map, v),
+        ProxyProtocol::Vless(v) => emit_vless(&mut map, v, reality_mlkem),
         ProxyProtocol::Ssr(s) => emit_ssr(&mut map, s),
         ProxyProtocol::Hysteria2(h) => emit_hysteria2(&mut map, h),
         ProxyProtocol::Tuic(t) => emit_tuic(&mut map, t),
@@ -1058,7 +1084,7 @@ fn emit_trojan(map: &mut Mapping, t: &TrojanConfig) {
     insert_opt_bool(map, "udp", &t.udp);
 }
 
-fn emit_vless(map: &mut Mapping, v: &VlessConfig) {
+fn emit_vless(map: &mut Mapping, v: &VlessConfig, reality_mlkem: bool) {
     insert_str_val(map, "type", "vless");
     insert_str_val(map, "server", &v.server);
     insert_number(map, "port", v.port as u64);
@@ -1081,6 +1107,11 @@ fn emit_vless(map: &mut Mapping, v: &VlessConfig) {
         if let Some(spx) = &reality.spider_x {
             insert_str_val(&mut r_map, "spider-x", spx);
         }
+        // The node's own value wins, also an explicit `false`.
+        let mlkem = reality
+            .support_x25519mlkem768
+            .or(reality_mlkem.then_some(true));
+        insert_opt_bool(&mut r_map, "support-x25519mlkem768", &mlkem);
         map.insert(Value::String("reality-opts".into()), Value::Mapping(r_map));
     }
 
@@ -1280,6 +1311,7 @@ fn group_to_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::parse_subscription;
     use crate::request::ConversionRequest;
     use serde_json::json;
 
@@ -1455,7 +1487,7 @@ mod tests {
             vec![node("n1", "snell")],
         );
         assert_eq!(
-            strings(&config["rules"])[..10],
+            strings(&config["rules"])[..9],
             [
                 "IP-CIDR6,::1/128,DIRECT,no-resolve",
                 "DOMAIN-SUFFIX,home.lan,Tailscale",
@@ -1465,10 +1497,188 @@ mod tests {
                 "DOMAIN-SUFFIX,ts.net,Tailscale",
                 "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
                 "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
-                "IP-CIDR6,::/0,REJECT,no-resolve",
                 "DST-PORT,3478,STUN",
             ]
         );
+    }
+
+    #[test]
+    fn test_ipv6_modes_dns() {
+        const RANGE6: &str = "fake-ip-range6";
+        let default = Some(DEFAULT_FAKE_IP_RANGE6);
+        let custom = Some("2001:db8::1/64");
+        // (mode, clash_options.dns, dns.ipv6, fake-ip-range6)
+        for (mode, dns, ipv6, range6) in [
+            ("rule-based", json!(null), true, None),
+            ("rule-based", json!({}), true, None),
+            ("rule-based", json!({"ipv6": false}), false, None),
+            (
+                "rule-based",
+                json!({"fake_ip_range6": " 2001:db8::1/64 "}),
+                true,
+                custom,
+            ),
+            ("rule-based", json!({"fake_ip_range6": " "}), true, None),
+            ("unrestricted", json!(null), true, default),
+            ("unrestricted", json!({"ipv6": false}), true, default),
+            (
+                "unrestricted",
+                json!({"fake_ip_range6": " 2001:db8::1/64 "}),
+                true,
+                custom,
+            ),
+            (
+                "unrestricted",
+                json!({"fake_ip_range6": " "}),
+                true,
+                default,
+            ),
+            ("strict-block", json!(null), false, None),
+            (
+                "strict-block",
+                json!({"ipv6": true, "fake_ip_range6": "2001:db8::1/64"}),
+                false,
+                None,
+            ),
+        ] {
+            let request = json!({"clash_options": {"ipv6_mode": mode, "dns": dns}});
+            let config = generate(request.clone(), vec![]);
+            assert_eq!(config["dns"]["ipv6"], Value::Bool(ipv6), "{request}");
+            assert_eq!(config["dns"].get(RANGE6).and_then(Value::as_str), range6);
+            assert_eq!(config["ipv6"], Value::Bool(true));
+            assert_eq!(
+                strings(&config["tun"]["inet6-address"]),
+                ["fdfe:dcba:9877::1/126"]
+            );
+            if range6.is_some() {
+                let keys: Vec<_> = config["dns"].as_mapping().unwrap().keys().collect();
+                let at = keys.iter().position(|k| *k == "fake-ip-range").unwrap();
+                assert_eq!(keys[at + 1], RANGE6);
+            }
+
+            let mut redir = request;
+            if redir["clash_options"]["dns"].is_null() {
+                redir["clash_options"]["dns"] = json!({});
+            }
+            redir["clash_options"]["dns"]["enhanced_mode"] = json!("redir-host");
+            let config = generate(redir, vec![]);
+            assert_eq!(config["dns"]["ipv6"], Value::Bool(ipv6));
+            assert!(config["dns"].get(RANGE6).is_none());
+        }
+    }
+
+    #[test]
+    fn test_ipv6_modes_with_top_level_ipv6_off() {
+        for (mode, dns_ipv6) in [
+            ("rule-based", true),
+            ("unrestricted", false),
+            ("strict-block", false),
+        ] {
+            let config = generate(
+                json!({"clash_options": {"ipv6": false, "ipv6_mode": mode, "dns": {"ipv6": true}}}),
+                vec![],
+            );
+            assert_eq!(config["ipv6"], Value::Bool(false));
+            assert_eq!(config["dns"]["ipv6"], Value::Bool(dns_ipv6), "{mode}");
+        }
+    }
+
+    #[test]
+    fn test_ipv6_modes_rule_order() {
+        for mode in ["rule-based", "unrestricted", "strict-block"] {
+            for outbounds in [json!([]), json!([{"name": "home"}])] {
+                let config = generate(
+                    json!({
+                        "clash_options": {"ipv6_mode": mode},
+                        "tailscale_outbounds": outbounds,
+                        "rule_sets": [{"source": "geosite:google", "policy": "Proxy"}],
+                        "final_policy": "Proxy",
+                    }),
+                    vec![],
+                );
+                let mut expected = vec!["IP-CIDR6,::1/128,DIRECT,no-resolve"];
+                if outbounds != json!([]) {
+                    expected.extend([
+                        "DOMAIN-SUFFIX,ts.net,Tailscale",
+                        "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
+                        "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
+                    ]);
+                }
+                if mode == "strict-block" {
+                    expected.push("IP-CIDR6,::/0,REJECT,no-resolve");
+                }
+                expected.extend(&DEFAULT_PRE_ANTI_LEAK_RULES[1..]);
+                let rules = strings(&config["rules"]);
+                assert_eq!(rules[..expected.len()], expected, "{mode}");
+                let rest = &rules[expected.len()..];
+                assert_eq!(rest.len(), 3);
+                assert!(rest[0].starts_with("RULE-SET,"));
+                assert_eq!(rest[1..], ["NETWORK,UDP,REJECT-DROP", "MATCH,Proxy"]);
+            }
+        }
+        assert_eq!(DEFAULT_PRE_ANTI_LEAK_RULES.len(), 11);
+    }
+
+    #[test]
+    fn test_reality_mlkem() {
+        let links = [
+            ("", None),
+            ("&pqv=true", None),
+            ("&support-x25519mlkem768=1", Some(true)),
+            ("&support_x25519mlkem768=0", Some(false)),
+        ]
+        .map(|(query, explicit)| {
+            let link = format!("vless://u@example.com:443?security=reality&pbk=K&spx=x{query}#R");
+            (link, explicit)
+        });
+        let yaml = [
+            ("", None),
+            (", support-x25519mlkem768: true", Some(true)),
+            (", support-x25519mlkem768: false", Some(false)),
+        ]
+        .map(|(extra, explicit)| {
+            let yaml = format!(
+                "proxies: [{{name: R, type: vless, server: example.com, port: 443, uuid: u, \
+                 reality-opts: {{public-key: K, spider-x: x{extra}}}}}]"
+            );
+            (yaml, explicit)
+        });
+
+        for (subscription, explicit) in links.into_iter().chain(yaml) {
+            for (enabled, fallback) in [(true, Some(true)), (false, None)] {
+                let config = generate(
+                    json!({"clash_options": {"reality_mlkem": enabled}}),
+                    parse_subscription(&subscription).unwrap(),
+                );
+                let reality = config["proxies"][0]["reality-opts"].as_mapping().unwrap();
+                let mut expected = Mapping::new();
+                insert_str_val(&mut expected, "public-key", "K");
+                insert_str_val(&mut expected, "spider-x", "x");
+                insert_opt_bool(
+                    &mut expected,
+                    "support-x25519mlkem768",
+                    &explicit.or(fallback),
+                );
+                // As sequences, because the key order matters here.
+                assert!(
+                    reality.iter().eq(expected.iter()),
+                    "{subscription} {enabled}: {reality:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_reality_mlkem_leaves_other_nodes_alone() {
+        let nodes = parse_subscription(
+            "vless://u@example.com:443?security=tls#V\ntrojan://pw@example.com:443#T",
+        )
+        .unwrap();
+        let config = generate(json!({}), nodes);
+        for proxy in config["proxies"].as_sequence().unwrap() {
+            assert!(proxy.get("reality-opts").is_none());
+            assert!(proxy.get("support-x25519mlkem768").is_none());
+        }
     }
 
     #[test]

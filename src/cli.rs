@@ -71,6 +71,18 @@ pub enum Commands {
         )]
         dns_mode: String,
 
+        /// IPv6 handling: let the rules decide, reject it all, or also use IPv6 Fake-IPs
+        #[arg(
+            long,
+            default_value = "rule-based",
+            value_parser = ["rule-based", "strict-block", "unrestricted"]
+        )]
+        ipv6_mode: String,
+
+        /// Enable the X25519MLKEM768 key share for VLESS REALITY nodes that do not set it themselves
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        reality_mlkem: bool,
+
         /// Output file (default: stdout)
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -150,6 +162,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             tailscale,
             port,
             dns_mode,
+            ipv6_mode,
+            reality_mlkem,
             output,
             cache_dir,
             cache_ttl,
@@ -299,6 +313,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 final_policy,
                 clash_options: ClashOptions {
                     mixed_port: port,
+                    ipv6_mode: ipv6_mode
+                        .parse::<Ipv6Mode>()
+                        .expect("clap validates IPv6 mode"),
+                    reality_mlkem,
                     mrs_rule_providers: mrs_rules,
                     dns: Some(DnsConfig {
                         enhanced_mode: dns_mode
@@ -404,6 +422,29 @@ mod tests {
         assert_eq!(outbounds[0].cidrs, ["192.168.1.0/24", "10.0.0.0/8"]);
         assert_eq!(outbounds[1].name, "work");
         assert_eq!(outbounds[1].domains, ["corp.example"]);
+    }
+
+    #[test]
+    fn convert_parses_ipv6_mode_and_reality_mlkem() {
+        let parse = |args: &[&str]| {
+            let base = ["ssconv", "convert", "--sub", "https://example.com/sub"];
+            Cli::try_parse_from(base.iter().chain(args)).map(|cli| match cli.command {
+                Commands::Convert {
+                    ipv6_mode,
+                    reality_mlkem,
+                    ..
+                } => (ipv6_mode, reality_mlkem),
+                _ => panic!("expected the convert command"),
+            })
+        };
+        assert_eq!(parse(&[]).unwrap(), ("rule-based".into(), true));
+        assert_eq!(
+            parse(&["--ipv6-mode", "strict-block", "--reality-mlkem", "false"]).unwrap(),
+            ("strict-block".into(), false)
+        );
+        for bad in [["--ipv6-mode", "off"], ["--reality-mlkem", "maybe"]] {
+            assert_eq!(parse(&bad).unwrap_err().kind(), ErrorKind::InvalidValue);
+        }
     }
 
     #[test]

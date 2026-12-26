@@ -110,6 +110,13 @@ ssconv convert \
   --rule "asn:13335>Proxy" \
   --final-policy DIRECT
 
+# Reject IPv6 connections, and leave REALITY nodes as the subscription has them
+ssconv convert \
+  --sub "https://example.com/sub" \
+  --ipv6-mode strict-block \
+  --reality-mlkem false \
+  --final-policy Proxy
+
 # With a Tailscale outbound (repeat --tailscale for more)
 ssconv convert \
   --sub "https://example.com/sub" \
@@ -160,6 +167,8 @@ GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy,geoip:cn>DIRE
 | `mrs`     | Prefer MRS for compatible rule-providers (`true`/`false`) | `true` |
 | `port`    | Clash mixed-port | `7891` |
 | `dns`     | DNS mode (default: `fake-ip`) | `fake-ip`, `redir-host` |
+| `ipv6_mode` | [IPv6 mode](#ipv6-modes) (default: `rule-based`) | `rule-based`, `strict-block`, `unrestricted` |
+| `reality_mlkem` | [X25519MLKEM768 for REALITY nodes](#reality-and-x25519mlkem768) (`true`/`false`, default: `true`) | `false` |
 | `tailscale` | [Tailscale outbound](#tailscale-outbounds) spec, repeatable | `name=home,accept-routes=true` |
 
 #### Full Mode (compressed JSON)
@@ -192,6 +201,8 @@ The `q` parameter contains `BASE64URL(DEFLATE(JSON))` where the JSON is a
     "mixed_port": 7890,
     "allow_lan": false,
     "mrs_rule_providers": true,
+    "ipv6_mode": "rule-based",
+    "reality_mlkem": true,
     "log_level": "info",
     "external_controller": "127.0.0.1:9090",
     "dns": {
@@ -268,6 +279,32 @@ Both strategies use the same resolver topology:
 Rule-aware fake-IP classification is static: it uses the policy in the
 conversion request. Changing an auto-created service group from `Proxy` to
 `DIRECT` at runtime does not rewrite the DNS filter.
+
+### IPv6 Modes
+
+Set the mode with `--ipv6-mode`, the simple-query `ipv6_mode` parameter, or
+`clash_options.ipv6_mode`:
+
+| Mode | `dns.ipv6` | `dns.fake-ip-range6` (`fake-ip` only) | `IP-CIDR6,::/0,REJECT` rule | Use it when |
+|------|------------|---------------------------------------|-----------------------------|-------------|
+| `rule-based` (default) | `true` | only if you set a range | no | direct sites should use your IPv6 connection |
+| `unrestricted` | `true` | `2001:2::1/64`, or the range you set | no | apps also need IPv6 addresses for proxied domains |
+| `strict-block` | `false` | never | yes | apps should not use IPv6, except to reach the tailnet |
+
+- `rule-based` is the default since v0.5.0. `strict-block` is what v0.4.0 did.
+- With `fake-ip`, `rule-based` gives proxied domains only an IPv4 fake IP, and
+  the proxy server resolves the name. `DIRECT` domains get their real `AAAA`
+  records.
+- `2001:2::1/64` lies in a range reserved for benchmarking (RFC 5180). Browsers
+  treat `fc00::/7` addresses as local network and may block pages that use them.
+  Set another range with `clash_options.dns.fake_ip_range6`.
+- `rule-based` keeps an explicit `"ipv6": false` in `clash_options.dns`. `q`
+  tokens made by `ssconv encode` or `/encode` of v0.4.0 and older contain it if
+  the request set any DNS option, such as the DNS mode, because all other DNS
+  defaults were written too. Encode the original request again to get `AAAA`
+  records.
+- `unrestricted` ignores that field. It writes `dns.ipv6: false` only when
+  `clash_options.ipv6` is `false`.
 
 ### Rule Sources
 
@@ -443,14 +480,14 @@ rules:
   - DOMAIN-SUFFIX,ts.net,Tailscale
   - IP-CIDR,100.64.0.0/10,Tailscale,no-resolve
   - IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve
-  - IP-CIDR6,::/0,REJECT,no-resolve
   # ... STUN rules, rule sets, final policy
 ```
 
-The Tailscale rules come before the IPv6 reject rule and all rule sets, so
-neither `IP-CIDR6,::/0,REJECT` nor a private-network rule set can catch tailnet
-traffic first. MagicDNS names under `ts.net` and your extra `domains` are
-resolved by the tailnet.
+The Tailscale rules come before all rule sets, so a private-network rule set
+cannot catch tailnet traffic first. With `ipv6_mode=strict-block`, the
+`IP-CIDR6,::/0,REJECT,no-resolve` rule follows directly after them, so the
+tailnet stays reachable over IPv6. MagicDNS names under `ts.net` and your extra
+`domains` are resolved by the tailnet.
 
 The group is called `Tailscale`, or `Tailscale-2` and so on when a proxy already
 has that name. If the request defines its own `Tailscale` group of type
@@ -672,6 +709,19 @@ wasm-pack build --target web
 | HTTP | `http://user:pass@host:port` | `http` | TLS via `https://` scheme |
 
 All protocols are also parsed from Clash YAML `proxies` sections.
+
+### REALITY and X25519MLKEM768
+
+By default ssconv writes `support-x25519mlkem768: true` into the `reality-opts`
+of VLESS REALITY nodes. It turns on the post-quantum key share in Mihomo's
+handshake, for REALITY servers on Xray v26 and later.
+
+A value from the subscription is kept, `true` or `false`. It is read from
+`reality-opts` in Clash YAML and from the `support-x25519mlkem768` parameter of
+`vless://` links.
+
+To leave the key out of nodes without a value, use `--reality-mlkem false`,
+`reality_mlkem=false`, or `"reality_mlkem": false` in `clash_options`.
 
 ## Limitations
 

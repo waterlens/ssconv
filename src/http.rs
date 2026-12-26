@@ -320,9 +320,15 @@ async fn frontend_rulesets() -> Response {
 mod tests {
     use super::*;
     use ssconv_core::model::{
-        DnsConfig, ProxyGroupConfig, ProxyGroupType, RuleBehavior, RuleSetSource,
-        TailscaleOutboundConfig,
+        ClashOptions, DEFAULT_FAKE_IP_RANGE6, DnsConfig, Ipv6Mode, ProxyGroupConfig,
+        ProxyGroupType, RuleBehavior, RuleSetSource, TailscaleOutboundConfig,
     };
+
+    const IPV6_MODES: [Ipv6Mode; 3] = [
+        Ipv6Mode::RuleBased,
+        Ipv6Mode::StrictBlock,
+        Ipv6Mode::Unrestricted,
+    ];
 
     async fn spawn_test_server(
         allow_private_ips: bool,
@@ -524,25 +530,64 @@ mod tests {
             page["proxy_groups"],
             serde_json::to_value(&request.proxy_groups).unwrap()
         );
-        for (name, defaults, editable) in [
+        for (name, defaults, editable, unset) in [
             (
                 "clash_options",
                 serde_json::to_value(&request.clash_options).unwrap(),
-                "mrs_rule_providers",
+                &["mrs_rule_providers", "ipv6_mode", "reality_mlkem"][..],
+                &[][..],
             ),
             (
                 "dns",
                 serde_json::to_value(DnsConfig::default()).unwrap(),
-                "enhanced_mode",
+                &["enhanced_mode"],
+                &["fake_ip_range6"],
             ),
         ] {
             let mut known = page[name].as_object().unwrap().clone();
-            // Written only when set
+            // Written only when set, so the comparison below cannot miss them
+            for key in unset {
+                assert_eq!(known.get(*key), Some(&serde_json::Value::Null), "{key}");
+            }
             known.retain(|_, value| !value.is_null());
             let mut defaults = defaults.as_object().unwrap().clone();
-            defaults.remove(editable);
+            for key in editable {
+                defaults.remove(*key);
+            }
             assert_eq!(known, defaults, "{name}");
         }
+    }
+
+    #[test]
+    fn frontend_option_controls_match_the_backend() {
+        let select = between(FRONTEND_HTML, "<select id=\"ipv6Mode\"", "</select>");
+        let values: Vec<&str> = select
+            .split("<option value=\"")
+            .skip(1)
+            .map(|option| option.split('"').next().unwrap())
+            .collect();
+        assert_eq!(values[0], Ipv6Mode::default().as_str());
+        assert!(!select.contains(" selected"), "{select}");
+        let mut offered = values.clone();
+        offered.sort_unstable();
+        let mut modes = IPV6_MODES.map(|mode| mode.as_str());
+        modes.sort_unstable();
+        assert_eq!(offered, modes);
+
+        let checkbox = FRONTEND_HTML
+            .split("<input")
+            .skip(1)
+            .map(|rest| rest.split('>').next().unwrap())
+            .find(|attributes| attributes.contains("id=\"realityMlkem\""))
+            .expect("no #realityMlkem");
+        assert!(checkbox.contains("type=\"checkbox\""), "{checkbox}");
+        assert_eq!(
+            checkbox
+                .split([' ', '/'])
+                .any(|attribute| attribute == "checked"),
+            ClashOptions::default().reality_mlkem,
+            "{checkbox}"
+        );
     }
 
     #[test]
@@ -686,6 +731,7 @@ mod tests {
     }
 
     const RAW_SUB: &str = "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388#MyNode";
+    const REALITY_SUB: &str = "vless://uuid@example.com:443?security=reality&sni=example.org&fp=chrome&pbk=KEY&sid=ab12&type=tcp#MyNode";
     const SECRET: &str = "s3cr3tkey";
 
     async fn get(
@@ -870,6 +916,89 @@ mod tests {
                 ("work", "tailscale")
             ]
         );
+    }
+
+    /// `sub` plus the given option parameters.
+    fn option_query(options: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+        std::iter::once(("sub", REALITY_SUB.to_string()))
+            .chain(options.iter().map(|(key, value)| (*key, value.to_string())))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn http_applies_ipv6_and_reality_options() {
+        let (addr, _tmp) = spawn_test_server(false).await;
+        for ipv6_mode in IPV6_MODES {
+            for reality_mlkem in [true, false] {
+                let case = format!("{ipv6_mode:?}, reality_mlkem {reality_mlkem}");
+                let expected = ClashOptions {
+                    ipv6_mode,
+                    reality_mlkem,
+                    ..Default::default()
+                };
+                let query = option_query(&[
+                    ("ipv6_mode", ipv6_mode.as_str()),
+                    ("reality_mlkem", &reality_mlkem.to_string()),
+                ]);
+
+                let (status, body) = get(addr, "/encode", &query).await;
+                assert_eq!(status, StatusCode::OK, "{case}: {body}");
+                let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(
+                    json["request"]["clash_options"],
+                    serde_json::to_value(&expected).unwrap(),
+                    "{case}"
+                );
+                let encoded = json["encoded"].as_str().unwrap().to_string();
+                let decoded = request::decode_request(&encoded).unwrap();
+                assert_eq!(decoded.clash_options, expected, "{case}");
+
+                let (status, body) = get(addr, "/convert", &query).await;
+                assert_eq!(status, StatusCode::OK, "{case}: {body}");
+                let from_q = get(addr, "/convert", &[("q", encoded)]).await;
+                assert_eq!(from_q, (StatusCode::OK, body.clone()), "{case}");
+
+                let yaml: serde_yaml::Value = serde_yaml::from_str(&body).unwrap();
+                let strict = ipv6_mode == Ipv6Mode::StrictBlock;
+                assert_eq!(yaml["dns"]["ipv6"].as_bool(), Some(!strict), "{case}");
+                assert_eq!(
+                    yaml["dns"].get("fake-ip-range6").and_then(|v| v.as_str()),
+                    (ipv6_mode == Ipv6Mode::Unrestricted).then_some(DEFAULT_FAKE_IP_RANGE6),
+                    "{case}"
+                );
+                let rules = yaml["rules"].as_sequence().unwrap();
+                assert_eq!(
+                    rules.contains(&"IP-CIDR6,::/0,REJECT,no-resolve".into()),
+                    strict,
+                    "{case}"
+                );
+                assert_eq!(
+                    yaml["proxies"][0]["reality-opts"]
+                        .get("support-x25519mlkem768")
+                        .map(|v| v.as_bool().unwrap()),
+                    reality_mlkem.then_some(true),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn http_rejects_invalid_ipv6_and_reality_options() {
+        let (addr, _tmp) = spawn_test_server(false).await;
+        for option in [
+            ("ipv6_mode", "foo"),
+            ("ipv6_mode", ""),
+            ("ipv6-mode", "foo"),
+            ("reality_mlkem", "maybe"),
+            ("reality-mlkem", "maybe"),
+        ] {
+            for path in ["/convert", "/encode"] {
+                let (status, body) = get(addr, path, &option_query(&[option])).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {option:?}: {body}");
+                assert!(body.starts_with("invalid request"), "{path}: {body}");
+            }
+        }
     }
 
     #[tokio::test]

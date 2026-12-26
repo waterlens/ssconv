@@ -4,6 +4,9 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use std::collections::BTreeMap;
 
+/// Spellings of the REALITY key share switch, in Clash YAML and in `vless://` links
+const REALITY_MLKEM_KEYS: [&str; 2] = ["support-x25519mlkem768", "support_x25519mlkem768"];
+
 /// Parse subscription content into a list of proxy nodes.
 ///
 /// Attempts detection in order:
@@ -158,6 +161,9 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
                         public_key: pk,
                         short_id: sid,
                         spider_x: spx,
+                        support_x25519mlkem768: REALITY_MLKEM_KEYS
+                            .iter()
+                            .find_map(|key| yaml_bool_or_int(m, key)),
                     })
                 });
             let h2_opts = parse_yaml_h2_opts(map);
@@ -250,6 +256,12 @@ fn parse_typed_yaml_proxy(proxy_type: &str, map: &serde_yaml::Mapping) -> Option
 
 fn yaml_bool(map: &serde_yaml::Mapping, key: &str) -> Option<bool> {
     map.get(serde_yaml::Value::String(key.into()))?.as_bool()
+}
+
+/// For values that must not get lost: Mihomo reads integers as booleans too, so `0` is an explicit `false`.
+fn yaml_bool_or_int(map: &serde_yaml::Mapping, key: &str) -> Option<bool> {
+    let value = map.get(serde_yaml::Value::String(key.into()))?;
+    value.as_bool().or_else(|| value.as_i64().map(|n| n != 0))
 }
 
 fn yaml_u64(map: &serde_yaml::Mapping, key: &str) -> Option<u64> {
@@ -740,7 +752,8 @@ fn parse_trojan_link(link: &str) -> Result<ProxyNode> {
 //   encryption, flow, security, sni, serverName, fp (client-fingerprint),
 //   alpn, allowInsecure, type (transport), host, path, serviceName,
 //   authority, mode, pbk (Reality public-key), sid (Reality short-id),
-//   spx (Reality spider-x), packetEncoding / packetencoding,
+//   spx (Reality spider-x), support-x25519mlkem768 / support_x25519mlkem768
+//   (Reality post-quantum key share), packetEncoding / packetencoding,
 //   headerType (TCP HTTP obfuscation), ech (Encrypted Client Hello)
 //
 // Transport types: tcp, ws, grpc, h2/http, quic
@@ -861,6 +874,9 @@ fn parse_vless_link(link: &str) -> Result<ProxyNode> {
                 public_key: pbk,
                 short_id: params.get("sid").cloned(),
                 spider_x: params.get("spx").cloned(),
+                support_x25519mlkem768: REALITY_MLKEM_KEYS
+                    .iter()
+                    .find_map(|key| parse_explicit_bool(params.get(*key)?)),
             })
         }
     } else {
@@ -1494,6 +1510,15 @@ fn parse_bool_literal(value: &str) -> bool {
     matches!(value, "1" | "true" | "yes" | "on")
 }
 
+/// Unlike `parse_bool_literal`, tells an explicit `false` from a value that means nothing.
+fn parse_explicit_bool(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
 fn strip_uri_path(s: &str) -> &str {
     s.split('/').next().unwrap_or(s)
 }
@@ -1924,6 +1949,54 @@ mod tests {
                 assert_eq!(reality.spider_x.as_deref(), Some("/"));
             }
             _ => panic!("expected vless"),
+        }
+    }
+
+    fn reality_mlkem(node: &ProxyNode) -> Option<bool> {
+        let ProxyProtocol::Vless(v) = &node.protocol else {
+            panic!("expected vless");
+        };
+        v.reality_opts.as_ref().unwrap().support_x25519mlkem768
+    }
+
+    #[test]
+    fn test_parse_vless_reality_mlkem_link() {
+        for (query, expected) in [
+            ("", None),
+            ("&support-x25519mlkem768=1", Some(true)),
+            ("&support-x25519mlkem768=TRUE", Some(true)),
+            ("&support_x25519mlkem768=true", Some(true)),
+            ("&support-x25519mlkem768=0", Some(false)),
+            ("&support_x25519mlkem768=False", Some(false)),
+            ("&support-x25519mlkem768=", None),
+            ("&support-x25519mlkem768=yes", None),
+            // Xray's ML-DSA verification key, not a switch for the key share
+            ("&pqv=true", None),
+            ("&pqv=1&support-x25519mlkem768=0", Some(false)),
+        ] {
+            let link = format!("vless://u@example.com:443?security=reality&pbk=KEY{query}#R");
+            let node = parse_proxy_link(&link).unwrap();
+            assert_eq!(reality_mlkem(&node), expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn test_parse_vless_reality_mlkem_yaml() {
+        for (line, expected) in [
+            ("", None),
+            (", support-x25519mlkem768: true", Some(true)),
+            (", support-x25519mlkem768: false", Some(false)),
+            (", support-x25519mlkem768: 1", Some(true)),
+            (", support-x25519mlkem768: 0", Some(false)),
+            (", support_x25519mlkem768: false", Some(false)),
+            (", support-x25519mlkem768: ", None),
+        ] {
+            let yaml = format!(
+                "proxies:\n  - {{name: R, type: vless, server: example.com, port: 443, uuid: u, \
+                 tls: true, reality-opts: {{public-key: KEY{line}}}}}\n"
+            );
+            let nodes = parse_subscription(&yaml).unwrap();
+            assert_eq!(reality_mlkem(&nodes[0]), expected, "{line}");
         }
     }
 

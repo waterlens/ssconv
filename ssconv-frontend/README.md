@@ -11,6 +11,8 @@ A lightweight rule-set explorer and request builder for the ssconv backend.
 - Set a policy per rule and reorder rules
 - Choose standard provider, low-memory MRS provider, or inline rule mode
 - Choose rule-aware `fake-ip` or compatibility-first `redir-host` DNS
+- Choose the IPv6 mode: `rule-based`, `strict-block` or `unrestricted`
+- Turn `support-x25519mlkem768` for VLESS REALITY nodes on or off
 - Add Tailscale outbounds and use `Tailscale` as a policy
 - Import a generated URL to edit its configuration again
 - Generate:
@@ -87,24 +89,39 @@ policy group: `geosite:telegram` and `geoip:telegram` both use `Telegram`.
 
 ## Import
 
-**Import URL** replaces the current configuration with a pasted:
+**Import URL** loads the configuration from a pasted:
 
 - `/convert` or `/encode` URL, with `q` or with plain query parameters; the part
   before `/convert` becomes the Backend Base URL
 - query string, `q` token (as printed by `ssconv encode`), or request JSON
 
-Everything is decoded in the browser. Rules and options the page cannot show,
-such as the removed `Clash:` shorthands or custom `proxy_groups`, are skipped
-and listed. `Site` and `IP` rules of one service return to one row if they have
-the same policy. A URL does not record where an IP-only row stood among Site-only
-rows, so such a row can move; the generated config stays the same.
+Everything is decoded in the browser. Input that is not an ssconv request
+changes nothing.
+
+Rules are imported completely or not at all. If one is unsupported, such as the
+removed `Clash:` shorthands, or there are more than 100, the current rules stay.
+Everything else is still imported, and a warning says why the rules were not.
+The same goes for Tailscale outbounds: if one is invalid or there are more than
+10, the current ones stay. A request without rules also keeps the current rules,
+but one without Tailscale outbounds removes the current ones, and the message
+says so.
+
+Options the page cannot show, such as custom `proxy_groups`, are skipped and
+listed. An unknown DNS mode, IPv6 mode or REALITY value is listed too, and the
+control gets its default.
+
+`Site` and `IP` rules of one service return to one row if they have the same
+policy. A URL does not record where an IP-only row stood among Site-only rows,
+so such a row can move; the generated config stays the same.
 
 ## Saved State
 
-Everything is saved in the browser's local storage under `ssconv-state-v2`. If
-only the older `ssconv-state-v1` exists, its settings and Tailscale outbounds are
-taken over and the rules start from the defaults, because the old rules named
-sources that the catalog no longer uses.
+Everything is saved in the browser's local storage under `ssconv-state-v2`.
+State saved before v0.5.0 has no IPv6 mode and no REALITY setting; both start
+from their defaults, `rule-based` and on. If only the older `ssconv-state-v1`
+exists, its settings and Tailscale outbounds are taken over and the rules start
+from the defaults, because the old rules named sources that the catalog no
+longer uses.
 
 ## Generated Request Format
 
@@ -130,6 +147,12 @@ Standard provider mode is the default. MRS provider mode adds
 `"mrs_rule_providers": true`, which loads `geosite:`, `geoip:` and `asn:` rules
 from precompiled `.mrs` files; custom URLs use YAML or text. Inline mode
 adds `"inline": true` to every rule.
+
+The IPv6 mode and the REALITY setting are written to `clash_options` only when
+they differ from the defaults, for example `"ipv6_mode": "strict-block"` and
+`"reality_mlkem": false`. The query-parameter URL and the CLI command leave out
+the defaults too. See [IPv6 Modes](../README.md#ipv6-modes) and
+[REALITY](../README.md#reality-and-x25519mlkem768) in the main README.
 
 In `fake-ip` mode, domain/classical rule sets whose requested policy is
 `Proxy` return fake IPs; other rule sets return real IPs. IP-CIDR providers

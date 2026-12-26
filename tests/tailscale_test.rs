@@ -496,7 +496,11 @@ fn capturing_rule_sets() -> Vec<RuleSetSource> {
     vec![
         rule_set("geoip:private", "DIRECT", RuleBehavior::IpCidr),
         rule_set("geosite:google", "Proxy", RuleBehavior::Domain),
-        rule_set("Clash:Apple", "Proxy", RuleBehavior::Classical),
+        rule_set(
+            "https://example.com/Apple.yaml",
+            "Proxy",
+            RuleBehavior::Classical,
+        ),
     ]
 }
 
@@ -1030,8 +1034,8 @@ fn test_proxy_group_may_list_the_tailscale_group_itself() {
 fn test_rule_sets_can_target_the_tailscale_group() {
     let mut req = request(vec![outbound("home")]);
     req.rule_sets = vec![
-        rule_set("Clash:Tailscale", "Tailscale", RuleBehavior::Classical),
-        rule_set("Clash:Apple", "Tailscale", RuleBehavior::Classical),
+        rule_set("geosite:tailscale", "Tailscale", RuleBehavior::Domain),
+        rule_set("geosite:apple", "Tailscale", RuleBehavior::Domain),
     ];
     let config = generate(req);
     assert!(!config.names("proxy-groups").contains(&"Tailscale-2".into()));
@@ -1074,7 +1078,7 @@ fn test_stun_rules_target_a_group() {
 #[test]
 fn test_service_groups_avoid_proxy_names() {
     let mut req = request(vec![outbound("Apple")]);
-    req.rule_sets = vec![rule_set("Clash:Apple", "Proxy", RuleBehavior::Classical)];
+    req.rule_sets = vec![rule_set("geosite:apple", "Proxy", RuleBehavior::Domain)];
     let config = generate(req);
     assert_eq!(config.members("Apple-2")[0], "Proxy");
     let rules = config.rules();

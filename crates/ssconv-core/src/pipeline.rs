@@ -75,11 +75,11 @@ pub fn compile(input: PipelineInput) -> Result<PipelineOutput> {
         .collect();
     all_nodes.retain(|n| seen_names.insert(n.name.clone()));
 
-    // 2. Compile inline rule-sets (source-family aware so AdGuard uses its dedicated parser)
+    // 2. Compile inline rule-sets
     let mut compiled_rules: Vec<CompiledRule> = Vec::new();
     for (rs, content) in &input.rule_set_contents {
         let (_, behavior) = rule::resolve_rule_source(rs);
-        match rule::parse_rule_set_for_source(content, &rs.source, &behavior, &rs.policy) {
+        match rule::parse_rule_set(content, &behavior, &rs.policy) {
             Ok(rules) => compiled_rules.extend(rules),
             Err(e) => {
                 eprintln!("warning: failed to parse rule-set {}: {e}", rs.source);

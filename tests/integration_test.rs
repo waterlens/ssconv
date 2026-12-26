@@ -1,3 +1,4 @@
+use ssconv_core::error::SsconvError;
 use ssconv_core::model::*;
 use ssconv_core::pipeline::{PipelineInput, convert};
 use ssconv_core::request::{
@@ -225,7 +226,7 @@ fn test_mrs_rule_provider_mode_with_classical_fallback() {
                 inline: false,
             },
             RuleSetSource {
-                source: "Clash:Apple".into(),
+                source: "https://example.com/Apple.yaml".into(),
                 policy: "Proxy".into(),
                 behavior: RuleBehavior::Classical,
                 inline: false,
@@ -270,7 +271,7 @@ fn test_mrs_rule_provider_mode_with_classical_fallback() {
         );
     }
 
-    let classical = providers.get("Clash-Apple").unwrap();
+    let classical = providers.get("https-example-com-Apple-yaml").unwrap();
     assert_eq!(classical.get("format").unwrap().as_str(), Some("yaml"));
     assert!(
         classical
@@ -1262,7 +1263,7 @@ fn test_fake_ip_filter_follows_domain_rule_policies() {
             inline: false,
         },
         RuleSetSource {
-            source: "Clash:AdvertisingLite".into(),
+            source: "https://example.com/ads.yaml".into(),
             policy: "REJECT".into(),
             behavior: RuleBehavior::Classical,
             inline: false,
@@ -1286,7 +1287,7 @@ fn test_fake_ip_filter_follows_domain_rule_policies() {
 
     assert!(filter.contains(&"RULE-SET,geosite-google,fake-ip"));
     assert!(filter.contains(&"RULE-SET,geosite-cn,real-ip"));
-    assert!(filter.contains(&"RULE-SET,Clash-AdvertisingLite,fake-ip"));
+    assert!(filter.contains(&"RULE-SET,https-example-com-ads-yaml,fake-ip"));
     assert!(
         !filter.iter().any(|rule| rule.contains("geoip-cn")),
         "IP-CIDR providers cannot classify DNS questions"
@@ -1409,8 +1410,8 @@ proxies:
             "AND,((NETWORK,UDP),(DOMAIN-KEYWORD,turn)),REJECT-DROP",
         ]
     );
-    assert_eq!(rules[12], "RULE-SET,geosite-cn,GeoSite-CN");
-    assert_eq!(rules[13], "RULE-SET,geosite-google,GeoSite-GOOGLE");
+    assert_eq!(rules[12], "RULE-SET,geosite-cn,CN");
+    assert_eq!(rules[13], "RULE-SET,geosite-google,Google");
     assert_eq!(rules[14], "NETWORK,UDP,REJECT-DROP");
     assert_eq!(rules[15], "MATCH,DIRECT");
 
@@ -1424,9 +1425,9 @@ proxies:
 fn test_explicit_stun_rule_set_reuses_single_stun_group() {
     let mut request = simple_request();
     request.rule_sets = vec![RuleSetSource {
-        source: "Clash:STUN".into(),
+        source: "geosite:category-stun".into(),
         policy: "REJECT".into(),
-        behavior: RuleBehavior::Classical,
+        behavior: RuleBehavior::Domain,
         inline: false,
     }];
 
@@ -1599,9 +1600,9 @@ fn test_custom_proxy_group_without_proxy_name_updates_dns_fake_ip_and_service_gr
                 inline: false,
             },
             RuleSetSource {
-                source: "Clash:Apple".into(),
+                source: "geosite:apple".into(),
                 policy: "GROUP".into(),
-                behavior: RuleBehavior::Classical,
+                behavior: RuleBehavior::Domain,
                 inline: false,
             },
         ],
@@ -1710,14 +1711,14 @@ fn test_provider_and_group_name_collisions_are_disambiguated() {
         }],
         rule_sets: vec![
             RuleSetSource {
-                source: "Clash:Apple".into(),
-                policy: "GROUP".into(),
-                behavior: RuleBehavior::Classical,
+                source: "geosite:apple".into(),
+                policy: "Proxy".into(),
+                behavior: RuleBehavior::Domain,
                 inline: false,
             },
             RuleSetSource {
-                source: "Surge:Apple".into(),
-                policy: "GROUP".into(),
+                source: "https://example.com/Apple.list".into(),
+                policy: "DIRECT".into(),
                 behavior: RuleBehavior::Classical,
                 inline: false,
             },
@@ -1751,7 +1752,7 @@ fn test_provider_and_group_name_collisions_are_disambiguated() {
     let providers = yaml.get("rule-providers").unwrap().as_mapping().unwrap();
     assert_eq!(providers.len(), 4);
 
-    // Both GROUP policies should produce distinct proxy-groups: Apple and Apple-2
+    // Same names with different policies should produce distinct proxy-groups
     let group_names: Vec<&str> = yaml
         .get("proxy-groups")
         .unwrap()
@@ -1760,8 +1761,9 @@ fn test_provider_and_group_name_collisions_are_disambiguated() {
         .iter()
         .filter_map(|g| g.get("name").and_then(|v| v.as_str()))
         .collect();
-    assert!(group_names.contains(&"Apple"));
-    assert!(group_names.contains(&"Apple-2"));
+    for name in ["Apple", "Apple-2", "rules", "rules-2"] {
+        assert!(group_names.contains(&name), "{name} not in {group_names:?}");
+    }
 }
 
 #[test]
@@ -1775,21 +1777,73 @@ fn test_all_invalid_subscriptions_returns_error() {
 }
 
 #[test]
-fn test_missing_inline_adguard_content_errors_without_invalid_http_fallback() {
+fn test_missing_inline_content_falls_back_to_http_provider() {
     let mut req = simple_request();
     req.rule_sets = vec![RuleSetSource {
-        source: "AdGuard:Advertising".into(),
+        source: "geosite:category-ads".into(),
         policy: "REJECT".into(),
         behavior: RuleBehavior::Domain,
         inline: true,
     }];
-    let err = convert(PipelineInput {
+    let output = convert(PipelineInput {
         request: req,
         subscription_contents: vec![sample_subscription()],
         rule_set_contents: vec![], // intentionally missing
     })
-    .unwrap_err();
-    assert!(err.to_string().contains("inline rule content missing"));
+    .unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&output).unwrap();
+    let provider = &yaml["rule-providers"]["geosite-category-ads"];
+    assert_eq!(provider["type"].as_str(), Some("http"));
+    assert_eq!(provider["format"].as_str(), Some("yaml"));
+    assert!(
+        provider["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/geosite/category-ads.yaml")
+    );
+}
+
+#[test]
+fn test_removed_rule_shorthands_are_rejected() {
+    for source in [
+        "Clash:Apple",
+        "Surge:GlobalMedia",
+        "Loon:Apple",
+        "QuantumultX:OpenAI",
+        "Shadowrocket:GlobalMedia",
+        "AdGuard:Advertising",
+    ] {
+        for inline in [false, true] {
+            let mut request = simple_request();
+            request.rule_sets.push(RuleSetSource {
+                source: source.into(),
+                policy: "Proxy".into(),
+                behavior: RuleBehavior::Classical,
+                inline,
+            });
+            let err = convert(PipelineInput {
+                request,
+                // Rules are checked first, so the unreadable subscription is not what fails.
+                subscription_contents: vec!["not a valid subscription at all!!!".into()],
+                rule_set_contents: vec![],
+            })
+            .unwrap_err();
+            assert!(
+                matches!(err, SsconvError::InvalidRule(_)),
+                "{source}: {err}"
+            );
+            let message = err.to_string();
+            for hint in [
+                source,
+                "geosite:<name>",
+                "geoip:<name>",
+                "asn:<id>",
+                "https://",
+            ] {
+                assert!(message.contains(hint), "{hint} not in {message}");
+            }
+        }
+    }
 }
 
 #[test]

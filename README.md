@@ -10,9 +10,9 @@ CLI, HTTP, and (future) WASM.
 - **Subscription parsing** -- SS (SIP002 + legacy), VMess, Trojan, VLESS, SSR, Hysteria, Hysteria2, AnyTLS, TUIC, SOCKS5, HTTP proxy links, base64-encoded lists, Clash / Mihomo YAML with expanded outbound proxy type support
 - **Clash / Mihomo generation** -- complete YAML configs with proxies, proxy-groups, rules, rule-providers, sniffer, and rule-aware DNS
 - **Tailscale outbounds** -- reach your tailnet from the same config as your proxies, with routing rules and MagicDNS set up
-- **External rule mixing** -- fetch, cache, and compile rule sets from [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script), or any URL
+- **External rule mixing** -- fetch, cache, and compile rule sets from [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) or any URL
 - **Single-URL request model** -- the entire conversion request can be encoded into one shareable URL
-- **Web frontend** -- built-in rule-set explorer and request builder with 400+ curated rules
+- **Web frontend** -- built-in rule-set explorer and request builder with about 700 curated rule sets; imports generated URLs for editing
 - **Rule caching** -- file-based cache with TTL, stale-fallback on fetch failure
 - **CLI + HTTP** -- both interfaces share the same core conversion pipeline
 - **WASM-ready** -- core crate has no async/IO dependencies; a wasm-bindgen wrapper crate is included
@@ -80,7 +80,7 @@ ssconv convert \
   --sub "https://example.com/sub" \
   --rule "geosite:cn>DIRECT" \
   --rule "geoip:cn>DIRECT" \
-  --rule "Clash:OpenAI>Proxy" \
+  --rule "geosite:openai>Proxy" \
   --mrs-rules \
   --final-policy Proxy
 
@@ -101,11 +101,13 @@ ssconv convert \
   --rule "geosite:google>Proxy" \
   --final-policy Proxy
 
-# blackmatrix7 rule shorthand
+# Domains and IP ranges of one service, an AS number, and your own rule list
 ssconv convert \
   --sub "https://example.com/sub" \
-  --rule "Clash:Apple>Proxy" \
-  --rule "Surge:GlobalMedia>Proxy" \
+  --rule "geosite:telegram>Proxy" \
+  --rule "https://example.com/custom/rules.yaml>Proxy" \
+  --rule "geoip:telegram>Proxy" \
+  --rule "asn:13335>Proxy" \
   --final-policy DIRECT
 
 # With a Tailscale outbound (repeat --tailscale for more)
@@ -182,9 +184,8 @@ The `q` parameter contains `BASE64URL(DEFLATE(JSON))` where the JSON is a
   "rule_sets": [
     {"source": "geosite:google", "policy": "Proxy", "behavior": "domain"},
     {"source": "geoip:cn", "policy": "DIRECT", "behavior": "ipcidr"},
-    {"source": "Clash:Apple", "policy": "DIRECT"},
-    {"source": "Surge:GlobalMedia", "policy": "Proxy"},
-    {"source": "AdGuard:Advertising", "policy": "REJECT", "inline": true}
+    {"source": "geosite:category-ads", "policy": "REJECT", "behavior": "domain", "inline": true},
+    {"source": "https://example.com/custom/rules.yaml", "policy": "Proxy", "behavior": "classical"}
   ],
   "final_policy": "Proxy",
   "clash_options": {
@@ -283,20 +284,37 @@ https://example.com/custom/openai.yaml
 |--------|-----------|-----------------|
 | `geosite:<name>` | `.../meta/geo/geosite/<name>.yaml` | domain |
 | `geoip:<name>` | `.../meta/geo/geoip/<name>.yaml` | ipcidr |
-| `asn:<name>` | `.../meta/asn/AS<name>.list` | ipcidr |
+| `asn:<id>` | `.../meta/asn/AS<id>.list` | ipcidr |
 
-**C. blackmatrix7/ios_rule_script shorthand**
+Browse the available sets on the
+[`meta` branch](https://github.com/MetaCubeX/meta-rules-dat/tree/meta/geo).
 
-| Source | Format | Provider mode |
-|--------|--------|---------------|
-| `Clash:<Name>` | Clash YAML | yes |
-| `Surge:<Name>` | classical .list | yes |
-| `Loon:<Name>` | classical .list | yes |
-| `QuantumultX:<Name>` | classical .list | yes |
-| `Shadowrocket:<Name>` | classical .list | yes |
-| `AdGuard:<Name>` | AdGuard .txt | **inline only** |
+Anything else is rejected with an error (HTTP `400` on `/convert` and
+`/encode`). That includes the blackmatrix7 shorthands of earlier versions
+(`Clash:`, `Surge:`, `Loon:`, `QuantumultX:`, `Shadowrocket:`, `AdGuard:`): use
+the matching `geosite:` or `geoip:` set, or the full URL of the `.yaml` or
+`.list` file.
 
-All blackmatrix7 URLs use the jsdelivr CDN.
+### Policy Groups
+
+Every rule source gets a select group named after the service, with the
+requested policy as its first choice, so you can switch services one by one in
+the client:
+
+| Source | Group |
+|--------|-------|
+| `geosite:telegram`, `geoip:telegram` | `Telegram` |
+| `geosite:cn`, `geoip:cn` | `CN` |
+| `geosite:category-ads-all` | `Ads-All` |
+| `asn:13335` | `ASN-13335` |
+| `https://example.com/custom/openai.yaml` | `openai` |
+
+- Sources with the same group name and the same policy share one group. With
+  different policies the second one gets its own group, e.g. `Cloudflare-2`.
+- A name already used by a proxy node, another group, or a Mihomo built-in such
+  as `DIRECT` also gets a number.
+- To use a group of your own, define it in `proxy_groups` and set it as the
+  policy: `geosite:telegram>Telegram` goes straight to your `Telegram` group.
 
 ### Rule Modes
 
@@ -312,18 +330,16 @@ All blackmatrix7 URLs use the jsdelivr CDN.
 
 - **Inline mode** (`--inline-rules` or `"inline": true`): Rule-set content is
   fetched and embedded as `type: inline` providers with `payload:` fields.
-  Required for AdGuard sources. CLI/simple-query inline and MRS modes are
-  mutually exclusive.
+  CLI/simple-query inline and MRS modes are mutually exclusive.
 
 ### Source Format Handling
 
 - **MetaRules**: YAML in standard provider mode; MRS in MRS provider mode.
-- **Clash YAML**: Best fit for standard provider mode. Used directly.
-- **Surge / Loon / QuantumultX / Shadowrocket .list**: Classical text rules.
-  Safe for both provider and inline mode.
-- **AdGuard .txt**: Domain-blocking patterns (`||domain^`) are converted to
-  `DOMAIN-SUFFIX` rules. Exception rules, regex, and CSS selectors are skipped.
-  **Requires inline mode** -- incompatible with Mihomo rule-providers.
+- **Raw URLs**: The file extension decides the provider format: `.yaml` / `.yml`,
+  `.mrs`, or text for `.list`, `.txt` and everything else. `behavior` says how
+  the entries are read (`domain`, `ipcidr` or `classical`); CLI and
+  simple-query rules use `classical`.
+- **Inline mode** reads YAML `payload:` and plain-text lists, not `.mrs`.
 
 ### Caching & Fallback
 

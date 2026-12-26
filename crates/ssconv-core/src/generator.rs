@@ -3,7 +3,7 @@ use crate::model::*;
 use crate::pipeline::PipelineOutput;
 use crate::rule;
 use serde_yaml::{Mapping, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 
 const LOCAL_REAL_IP_DNS_RULES: &[&str] = &[
@@ -127,15 +127,16 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     }
 
     let mut all_groups = output.request.proxy_groups.clone();
-    let mut seen_group_names: HashSet<String> = all_groups.iter().map(|g| g.name.clone()).collect();
-    if !tailscale_outbounds.is_empty() {
-        // Mihomo keeps proxies and groups in one namespace.
-        seen_group_names.extend(output.nodes.iter().map(|n| n.name.clone()));
-        seen_group_names.extend(tailscale_outbounds.iter().map(|o| o.name.clone()));
-        seen_group_names.extend(RESERVED_PROXY_NAMES.iter().map(|n| (*n).to_string()));
-    }
+    // Mihomo keeps proxies and groups in one namespace.
+    let mut seen_group_names: HashSet<String> = all_groups
+        .iter()
+        .map(|g| g.name.clone())
+        .chain(output.nodes.iter().map(|n| n.name.clone()))
+        .chain(tailscale_outbounds.iter().map(|o| o.name.clone()))
+        .chain(RESERVED_PROXY_NAMES.iter().map(|n| (*n).to_string()))
+        .collect();
 
-    // Resolved before the rule sets, so that one such as `Clash:Tailscale` cannot take the name.
+    // Resolved before the rule sets, so that one such as `geosite:tailscale` cannot take the name.
     let tailscale_group =
         resolve_tailscale_group(tailscale_outbounds, &mut all_groups, &mut seen_group_names);
     let tailscale_group = tailscale_group.as_deref();
@@ -164,8 +165,11 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     // rules always agree on exact identifiers.
     let existing_group_names: HashSet<String> = all_groups.iter().map(|g| g.name.clone()).collect();
     // The group the built-in STUN rules point to: the user's own, else the first
-    // one a rule set (e.g. Clash:STUN) creates, else a default one added below.
+    // one a rule set (e.g. geosite:category-stun) creates, else a default one added below.
     let mut stun_group: Option<String> = existing_group_names.get(STUN_GROUP_NAME).cloned();
+    // Groups created below, by wanted name and policy: the geosite and geoip sets of one service
+    // share a group, unless they were given different policies.
+    let mut service_groups: HashMap<(String, String), String> = HashMap::new();
     let mut used_provider_names: HashSet<String> = HashSet::new();
     let mut resolved_rules: Vec<ResolvedRuleEntry> =
         Vec::with_capacity(output.request.rule_sets.len());
@@ -183,9 +187,12 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         let target_group = if existing_group_names.contains(&base_group) && base_group == rs.policy
         {
             base_group
+        } else if let Some(shared) = service_groups.get(&(base_group.clone(), rs.policy.clone())) {
+            shared.clone()
         } else {
             let is_stun_group = stun_group.is_none() && base_group == STUN_GROUP_NAME;
-            let group_name = unique_name(base_group, &mut seen_group_names);
+            let group_name = unique_name(base_group.clone(), &mut seen_group_names);
+            service_groups.insert((base_group, rs.policy.clone()), group_name.clone());
             let mut extras = vec![rs.policy.clone()];
             if let Some(primary) = primary_proxy_group
                 && primary != rs.policy.as_str()
@@ -229,7 +236,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     }
 
     // Ensure the built-in STUN policy group exists unless the user already
-    // supplied one via proxy_groups or a rule set (e.g. Clash:STUN).
+    // supplied one via proxy_groups or a rule set (e.g. geosite:category-stun).
     let stun_group = stun_group.unwrap_or_else(|| {
         let name = unique_name(STUN_GROUP_NAME.to_string(), &mut seen_group_names);
         let mut extras = Vec::new();
@@ -337,8 +344,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     }
 
     // Build a map of inline contents keyed by source (preserving order for duplicates)
-    let mut inline_content: std::collections::HashMap<&str, std::collections::VecDeque<&str>> =
-        std::collections::HashMap::new();
+    let mut inline_content: HashMap<&str, VecDeque<&str>> = HashMap::new();
     for (rs, content) in &output.rule_set_contents {
         inline_content
             .entry(rs.source.as_str())
@@ -350,40 +356,22 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         let mut provider = Mapping::new();
         insert_str_val(&mut provider, "behavior", entry.behavior.as_str());
 
-        if entry.inline {
-            let fetched = inline_content.get_mut(entry.source.as_str()).and_then(|q| {
+        let fetched = inline_content
+            .get_mut(entry.source.as_str())
+            .filter(|_| entry.inline)
+            .and_then(|q| {
                 if q.len() > 1 {
                     q.pop_front()
                 } else {
                     q.front().copied()
                 }
             });
-            if let Some(content) = fetched {
-                insert_str_val(&mut provider, "type", "inline");
-                let payload = build_inline_payload(content, &entry.source, &entry.behavior)?;
-                provider.insert(Value::String("payload".into()), payload);
-            } else if !rule::source_family(&entry.source).supports_provider_mode() {
-                return Err(SsconvError::InvalidRule(format!(
-                    "inline rule content missing for '{}', which cannot fall back to http rule-provider",
-                    entry.source
-                )));
-            } else {
-                // Fallback to http if content wasn't fetched
-                insert_str_val(&mut provider, "type", "http");
-                insert_str_val(&mut provider, "format", entry.format);
-                insert_str_val(&mut provider, "url", &entry.url);
-                insert_str_val(
-                    &mut provider,
-                    "path",
-                    &format!("./ruleset/{}.{}", entry.provider_name, entry.format),
-                );
-                provider.insert(
-                    Value::String("interval".into()),
-                    Value::Number(86400i64.into()),
-                );
-            }
+        if let Some(content) = fetched {
+            insert_str_val(&mut provider, "type", "inline");
+            let payload = build_inline_payload(content, &entry.behavior)?;
+            provider.insert(Value::String("payload".into()), payload);
         } else {
-            // Remote provider
+            // Remote provider, also for inline content that wasn't fetched
             insert_str_val(&mut provider, "type", "http");
             insert_str_val(&mut provider, "format", entry.format);
             insert_str_val(&mut provider, "url", &entry.url);
@@ -1199,8 +1187,8 @@ fn emit_http(map: &mut Mapping, h: &HttpProxyConfig) {
 // ---------------------------------------------------------------------------
 
 /// Build a YAML payload sequence from fetched inline content.
-fn build_inline_payload(content: &str, source: &str, behavior: &RuleBehavior) -> Result<Value> {
-    let entries = rule::build_inline_payload_entries(content, source, behavior)?;
+fn build_inline_payload(content: &str, behavior: &RuleBehavior) -> Result<Value> {
+    let entries = rule::build_inline_payload_entries(content, behavior)?;
     let seq: Vec<Value> = entries.into_iter().map(Value::String).collect();
     Ok(Value::Sequence(seq))
 }
@@ -1512,7 +1500,7 @@ mod tests {
                     {"name": "Main", "type": "select", "extra_proxies": proxy_extras},
                 ],
                 "tailscale_outbounds": [{"name": "home", "exit_node": "auto:any"}],
-                "rule_sets": [{"source": "Clash:Tailscale", "policy": "Tailscale"}],
+                "rule_sets": [{"source": "geosite:tailscale", "policy": "Tailscale"}],
             })
         };
 
@@ -1565,7 +1553,7 @@ mod tests {
         let config = generate(
             json!({
                 "tailscale_outbounds": [{}],
-                "rule_sets": [{"source": "Clash:STUN", "policy": "DIRECT"}],
+                "rule_sets": [{"source": "geosite:category-stun", "policy": "DIRECT"}],
             }),
             nodes.clone(),
         );
@@ -1575,8 +1563,180 @@ mod tests {
             ["DIRECT", "Proxy", "REJECT", "REJECT-DROP"]
         );
 
-        // Without outbounds nothing changes, clash or not.
+        // The same without outbounds.
         let config = generate(json!({}), nodes);
-        assert_eq!(stun_target(&config), "STUN");
+        assert_eq!(stun_target(&config), "STUN-2");
+    }
+
+    /// The groups made for rule sets, as `(name, first choice)`, and the target of each rule set.
+    fn service_groups(config: &Value) -> (Vec<(String, String)>, Vec<String>) {
+        let groups = config["proxy-groups"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                let name = g["name"].as_str().unwrap().to_string();
+                let first = group_members(config, &name)[0].to_string();
+                (name, first)
+            })
+            .filter(|(name, _)| name != "Proxy" && !name.starts_with("STUN"))
+            .collect();
+        let targets = strings(&config["rules"])
+            .iter()
+            .filter(|rule| rule.starts_with("RULE-SET,"))
+            .map(|rule| rule.rsplit_once(',').unwrap().1.to_string())
+            .collect();
+        (groups, targets)
+    }
+
+    /// `geosite:cn>DIRECT` and so on, next to a `Proxy` group.
+    fn rules_request(rules: &[&str]) -> serde_json::Value {
+        let rule_sets: Vec<_> = rules
+            .iter()
+            .map(|rule| {
+                let (source, policy) = rule.split_once('>').unwrap();
+                json!({"source": source, "policy": policy})
+            })
+            .collect();
+        json!({
+            "proxy_groups": [{"name": "Proxy", "type": "select", "extra_proxies": ["DIRECT"]}],
+            "rule_sets": rule_sets,
+        })
+    }
+
+    #[test]
+    fn test_rule_sets_of_one_service_share_a_group() {
+        // (rules, groups with their first choice, target of each rule)
+        type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a [&'a str]);
+        let cases: &[Case] = &[
+            (
+                &["geosite:telegram>Proxy", "geoip:telegram>Proxy"],
+                &[("Telegram", "Proxy")],
+                &["Telegram", "Telegram"],
+            ),
+            (
+                // Not next to each other: the page lists all domain rules first.
+                &[
+                    "geosite:cn>DIRECT",
+                    "geosite:twitter>Proxy",
+                    "geoip:twitter>Proxy",
+                    "geoip:cn>DIRECT",
+                ],
+                &[("CN", "DIRECT"), ("Twitter", "Proxy")],
+                &["CN", "Twitter", "Twitter", "CN"],
+            ),
+            (
+                &["geosite:category-ru>Proxy", "geoip:ru>Proxy"],
+                &[("RU", "Proxy")],
+                &["RU", "RU"],
+            ),
+            (
+                &["asn:13335>Proxy", "asn:AS13335>Proxy"],
+                &[("ASN-13335", "Proxy")],
+                &["ASN-13335", "ASN-13335"],
+            ),
+            (
+                // A different policy needs its own group, which later rules share again.
+                &[
+                    "geosite:cloudflare>Proxy",
+                    "geoip:cloudflare>REJECT",
+                    "asn:13335>Proxy",
+                    "https://example.com/Cloudflare.yaml>REJECT",
+                ],
+                &[
+                    ("Cloudflare", "Proxy"),
+                    ("Cloudflare-2", "REJECT"),
+                    ("ASN-13335", "Proxy"),
+                ],
+                &["Cloudflare", "Cloudflare-2", "ASN-13335", "Cloudflare-2"],
+            ),
+            (
+                // Private trackers and Portugal only share an abbreviation.
+                &["geosite:category-pt>DIRECT", "geoip:pt>DIRECT"],
+                &[("PT", "DIRECT"), ("Portugal", "DIRECT")],
+                &["PT", "Portugal"],
+            ),
+        ];
+        for (rules, groups, targets) in cases {
+            let config = generate(rules_request(rules), vec![node("n1", "snell")]);
+            let (got_groups, got_targets) = service_groups(&config);
+            let got_groups: Vec<(&str, &str)> = got_groups
+                .iter()
+                .map(|(name, first)| (name.as_str(), first.as_str()))
+                .collect();
+            assert_eq!(got_groups, *groups, "{rules:?}");
+            assert_eq!(got_targets, *targets, "{rules:?}");
+            // Each rule keeps its own provider.
+            assert_eq!(
+                config["rule-providers"].as_mapping().unwrap().len(),
+                rules.len()
+            );
+        }
+    }
+
+    #[test]
+    fn test_rule_sets_share_the_stun_group() {
+        let config = generate(
+            rules_request(&[
+                "geosite:category-stun>DIRECT",
+                "https://example.com/STUN.list>DIRECT",
+            ]),
+            vec![node("n1", "snell")],
+        );
+        assert_eq!(service_groups(&config).1, ["STUN", "STUN"]);
+        assert_eq!(
+            group_members(&config, "STUN"),
+            ["DIRECT", "Proxy", "REJECT", "REJECT-DROP"]
+        );
+        let rules = strings(&config["rules"]);
+        assert!(rules.contains(&"DST-PORT,3478,STUN"));
+    }
+
+    #[test]
+    fn test_service_groups_avoid_node_and_reserved_names() {
+        // Without Tailscale outbounds: the names of nodes and built-in proxies are always taken.
+        let config = generate(
+            rules_request(&["geosite:cn>DIRECT", "geoip:cn>DIRECT", "geoip:hk>HK"]),
+            vec![node("CN", "snell"), node("HK", "snell")],
+        );
+        let (groups, targets) = service_groups(&config);
+        assert_eq!(targets, ["CN-2", "CN-2", "HK-2"]);
+        assert_eq!(
+            groups,
+            [
+                ("CN-2".to_string(), "DIRECT".to_string()),
+                ("HK-2".to_string(), "HK".to_string())
+            ]
+        );
+
+        for name in RESERVED_PROXY_NAMES {
+            let rule = format!("https://example.com/{name}.yaml>Proxy");
+            let config = generate(rules_request(&[&rule]), vec![node("n1", "snell")]);
+            assert_eq!(service_groups(&config).1, [format!("{name}-2")]);
+        }
+    }
+
+    #[test]
+    fn test_user_group_with_the_name_of_a_service() {
+        let mut request = rules_request(&[
+            "geosite:telegram>Telegram",
+            "geoip:telegram>Telegram",
+            "geosite:netflix>Proxy",
+            "geoip:netflix>Proxy",
+        ]);
+        for name in ["Telegram", "Netflix"] {
+            request["proxy_groups"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name": name, "type": "select", "extra_proxies": ["REJECT"]}));
+        }
+        let config = generate(request, vec![node("n1", "snell")]);
+        // Naming the group as the policy routes straight to it; otherwise it is left alone.
+        assert_eq!(
+            service_groups(&config).1,
+            ["Telegram", "Telegram", "Netflix-2", "Netflix-2"]
+        );
+        assert_eq!(config["proxy-groups"].as_sequence().unwrap().len(), 5);
+        assert_eq!(group_members(&config, "Netflix-2")[0], "Proxy");
     }
 }

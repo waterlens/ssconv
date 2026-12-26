@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use ssconv_core::request;
+use ssconv_core::{request, rule};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -135,6 +135,11 @@ fn validate_request_limits(req: &request::ConversionRequest) -> Result<(), (Stat
 
     // `q=` payloads are only decoded so far, not validated.
     req.validate_tailscale()
+        .and_then(|()| {
+            req.rule_sets
+                .iter()
+                .try_for_each(rule::validate_rule_source)
+        })
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 
@@ -314,7 +319,10 @@ async fn frontend_rulesets() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ssconv_core::model::{ProxyGroupConfig, ProxyGroupType, TailscaleOutboundConfig};
+    use ssconv_core::model::{
+        DnsConfig, ProxyGroupConfig, ProxyGroupType, RuleBehavior, RuleSetSource,
+        TailscaleOutboundConfig,
+    };
 
     async fn spawn_test_server(
         allow_private_ips: bool,
@@ -370,16 +378,6 @@ mod tests {
             .unwrap();
         assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
 
-        // Non-inline AdGuard -> 400 (not 500)
-        let adguard = client
-            .get(format!(
-                "http://{addr}/convert?sub=ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388&rules=AdGuard:Advertising>REJECT"
-            ))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(adguard.status(), StatusCode::BAD_REQUEST);
-
         // SSRF to loopback -> 400
         let ssrf = client
             .get(format!("http://{addr}/convert?sub=http://127.0.0.1:1/sub"))
@@ -430,6 +428,217 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(too_many_encode.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// The text from `start` up to the next `end`.
+    fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+        let from = text.find(start).unwrap_or_else(|| panic!("no {start}")) + start.len();
+        let len = text[from..].find(end).unwrap_or_else(|| panic!("no {end}"));
+        &text[from..from + len]
+    }
+
+    #[test]
+    fn frontend_catalog_matches_the_backend() {
+        let catalog: serde_json::Value = serde_json::from_str(FRONTEND_RULESETS).unwrap();
+        let validate = |source: &str| {
+            rule::validate_rule_source(&RuleSetSource {
+                source: source.into(),
+                policy: "Proxy".into(),
+                behavior: RuleBehavior::Classical,
+                inline: false,
+            })
+            .unwrap();
+        };
+
+        let mut ids = std::collections::HashSet::new();
+        let mut group_owners = std::collections::HashMap::new();
+        for entry in catalog["rules"].as_array().unwrap() {
+            let id = entry["id"].as_str().unwrap();
+            ids.insert(id);
+            let mut groups: Vec<String> = ["site", "ip"]
+                .iter()
+                .filter_map(|part| Some(format!("geo{part}:{}", entry[*part].as_str()?)))
+                .map(|source| {
+                    validate(&source);
+                    rule::group_name_from_source(&source)
+                })
+                .collect();
+            groups.dedup();
+            assert_eq!(groups.len(), 1, "{id}: Site and IP use different groups");
+            if let Some(other) = group_owners.insert(groups.remove(0), id) {
+                panic!("{id} and {other} would share a group");
+            }
+        }
+        for kind in ["geosite", "geoip"] {
+            for name in catalog["unlisted"][kind].as_array().unwrap() {
+                validate(&format!("{kind}:{}", name.as_str().unwrap()));
+            }
+        }
+
+        let selected: Vec<&str> = between(FRONTEND_HTML, "const DEFAULT_SELECTED=[", "];")
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert_eq!(selected.len(), 17);
+        assert!(selected.iter().all(|id| ids.contains(id)), "{selected:?}");
+        assert!(!selected.contains(&"geosite:category-pt"));
+    }
+
+    #[test]
+    fn frontend_cards_have_no_part_controls() {
+        let card = between(
+            FRONTEND_HTML,
+            "function hintHtml(r){",
+            "function renderList(){",
+        );
+        assert!(card.contains("class=\"rc") && card.contains("class=\"rpol"));
+        for forbidden in [
+            "checkbox",
+            "<input",
+            "<label",
+            "data-part",
+            "mono",
+            "<div class=\"p",
+        ] {
+            assert!(!card.contains(forbidden), "{forbidden} in {card}");
+        }
+        // Site and IP are switched in the Selected table.
+        assert!(
+            between(
+                FRONTEND_HTML,
+                "function renderSel(){",
+                "function updateNote("
+            )
+            .contains("'data-key':part")
+        );
+    }
+
+    /// The page reports options it cannot edit when they differ from the defaults it knows.
+    #[test]
+    fn frontend_knows_the_default_options() {
+        let page: serde_json::Value =
+            serde_json::from_str(between(FRONTEND_HTML, "const FIXED_OPTIONS=", ";\n")).unwrap();
+        let request = request::ConversionRequest::default();
+        assert_eq!(
+            page["proxy_groups"],
+            serde_json::to_value(&request.proxy_groups).unwrap()
+        );
+        for (name, defaults, editable) in [
+            (
+                "clash_options",
+                serde_json::to_value(&request.clash_options).unwrap(),
+                "mrs_rule_providers",
+            ),
+            (
+                "dns",
+                serde_json::to_value(DnsConfig::default()).unwrap(),
+                "enhanced_mode",
+            ),
+        ] {
+            let mut known = page[name].as_object().unwrap().clone();
+            // Written only when set
+            known.retain(|_, value| !value.is_null());
+            let mut defaults = defaults.as_object().unwrap().clone();
+            defaults.remove(editable);
+            assert_eq!(known, defaults, "{name}");
+        }
+    }
+
+    #[test]
+    fn frontend_keeps_its_palette() {
+        for css in [
+            r#":root, [data-theme="light"] {
+  --bg:#f6f8fa; --surface:#fff; --surface2:#f0f2f5;
+  --border:#d0d7de; --text:#1f2328; --text2:#656d76;
+  --accent:#0969da; --accent2:#1a7f37; --warn:#9a6700; --danger:#cf222e;
+  --tag-bg:#eef1f5; --sel-bg:#dafbe1; --sel-border:#1a7f37;
+  --shadow:0 1px 3px rgba(0,0,0,.08);
+}"#,
+            r#"[data-theme="dark"] {
+  --bg:#0d1117; --surface:#161b22; --surface2:#1c2129;
+  --border:#30363d; --text:#e6edf3; --text2:#8b949e;
+  --accent:#58a6ff; --accent2:#3fb950; --warn:#d29922; --danger:#f85149;
+  --tag-bg:#1f2937; --sel-bg:#0f2d1a; --sel-border:#238636;
+  --shadow:0 1px 3px rgba(0,0,0,.3);
+}"#,
+            r#".rpol-proxy{background:#dbeafe;color:#1e40af} [data-theme="dark"] .rpol-proxy{background:#1e3a5f;color:#93c5fd}"#,
+            r#".rpol-direct{background:#d1fae5;color:#065f46} [data-theme="dark"] .rpol-direct{background:#064e3b;color:#6ee7b7}"#,
+            r#".rpol-reject{background:#fee2e2;color:#991b1b} [data-theme="dark"] .rpol-reject{background:#450a0a;color:#fca5a5}"#,
+        ] {
+            assert!(FRONTEND_HTML.contains(css), "changed: {css}");
+        }
+    }
+
+    #[tokio::test]
+    async fn http_rejects_unsupported_rule_sources() {
+        let (addr, _tmp) = spawn_test_server(false).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sub = "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388#Node";
+        let query = |source: &str, inline: bool| {
+            vec![
+                ("sub", sub.to_string()),
+                ("rules", format!("geosite:cn>DIRECT,{source}>Proxy")),
+                ("inline", inline.to_string()),
+            ]
+        };
+        let q = |source: &str, inline: bool| {
+            let rule_set = |source: &str| RuleSetSource {
+                source: source.into(),
+                policy: "Proxy".into(),
+                behavior: RuleBehavior::Classical,
+                inline,
+            };
+            let req = request::ConversionRequest {
+                subscriptions: vec![sub.into()],
+                rule_sets: vec![rule_set("geosite:cn"), rule_set(source)],
+                ..Default::default()
+            };
+            vec![("q", request::encode_request(&req).unwrap())]
+        };
+
+        let get = async |path: &str, query: Vec<(&str, String)>| {
+            let resp = client
+                .get(format!("http://{addr}{path}"))
+                .query(&query)
+                .send()
+                .await
+                .unwrap();
+            (resp.status(), resp.text().await.unwrap())
+        };
+        for path in ["/convert", "/encode"] {
+            for source in [
+                "Clash:Apple",
+                "Surge:GlobalMedia",
+                "Loon:Apple",
+                "QuantumultX:OpenAI",
+                "Shadowrocket:GlobalMedia",
+                "AdGuard:Advertising",
+                "geosite:../../secret",
+                "ftp://example.com/rules.yaml",
+            ] {
+                // The removed AdGuard source used to need inline mode.
+                for inline in [false, true] {
+                    for query in [query(source, inline), q(source, inline)] {
+                        let (status, body) = get(path, query).await;
+                        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {source}: {body}");
+                        assert!(body.contains(source), "{path} {source}: {body}");
+                        assert!(
+                            body.contains(
+                                "geosite:<name>, geoip:<name>, asn:<id> or an https://... URL"
+                            ),
+                            "{path} {source}: {body}"
+                        );
+                    }
+                }
+            }
+            for source in ["geosite:apple", "asn:13335", "https://example.com/r.yaml"] {
+                for query in [query(source, false), q(source, false)] {
+                    let (status, body) = get(path, query).await;
+                    assert_eq!(status, StatusCode::OK, "{path} {source}: {body}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

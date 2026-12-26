@@ -21,67 +21,110 @@
   --shadow:0 1px 3px rgba(0,0,0,.3);
 }
 *{margin:0;padding:0;box-sizing:border-box}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.5;transition:background .2s,color .2s}
-.container{max-width:960px;margin:0 auto;padding:16px}
-.hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+[hidden]{display:none!important}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,'PingFang SC','Microsoft YaHei',sans-serif;background:var(--bg);color:var(--text);line-height:1.5;transition:background .2s,color .2s}
+.container{max-width:1180px;margin:0 auto;padding:16px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin-bottom:14px}
 .hdr h1{font-size:1.4rem;font-weight:600} .hdr h1 span{color:var(--accent)}
 .hdr .sub{color:var(--text2);font-size:.82rem}
+.hdr-act{display:flex;flex:none;gap:8px}
 .tbtn{padding:5px 12px;border-radius:6px;cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:.78rem;font-family:inherit}
 .tbtn:hover{border-color:var(--accent)}
 h2{font-size:1rem;font-weight:600;margin:0 0 10px}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px;box-shadow:var(--shadow)}
 label{display:block;font-size:.78rem;color:var(--text2);margin-bottom:3px;font-weight:500}
-input[type="text"],input[type="url"],input[type="password"],textarea,select{width:100%;padding:7px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.84rem;font-family:inherit;outline:none}
+input[type="text"],input[type="search"],input[type="url"],input[type="password"],textarea,select{width:100%;padding:7px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.84rem;font-family:inherit;outline:none}
 textarea{min-height:72px;resize:vertical;line-height:1.4}
 input:focus,textarea:focus,select:focus{border-color:var(--accent)}
-.fr{margin-bottom:10px} .fri{display:flex;gap:10px;margin-bottom:10px} .fri>*{flex:1}
-.cfg{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-@media(max-width:700px){.cfg{grid-template-columns:1fr}}
-.btn{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);color:var(--text);font-size:.78rem;cursor:pointer;font-family:inherit;white-space:nowrap;transition:border-color .15s,color .15s}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.fr{margin-bottom:10px} .fri{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px} .fri>*{flex:1 1 150px;min-width:0}
+.cfg{display:grid;grid-template-columns:1fr 1fr;gap:14px} .cfg>*{min-width:0}
+@media(max-width:760px){.cfg{grid-template-columns:minmax(0,1fr);gap:0}}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);color:var(--text);font-size:.78rem;cursor:pointer;font-family:inherit;white-space:nowrap;transition:border-color .15s,color .15s}
 .btn:hover{border-color:var(--accent);color:var(--accent)}
 .btn:disabled{opacity:.5;cursor:default;border-color:var(--border);color:var(--text)}
+.btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn-sm{padding:3px 8px;font-size:.72rem}
+.btn-danger{color:var(--danger)}
 .btn-copy.copied{border-color:var(--accent2);color:var(--accent2)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.mono{font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace}
 
-.search-box{position:relative;margin-bottom:10px}
-.search-box input{padding-left:30px;width:100%}
-.si{position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:.8rem;opacity:.45;pointer-events:none}
+/* Rule explorer */
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.search-box{position:relative;flex:1 1 260px}
+.search-box input{padding-left:30px}
+.si{position:absolute;left:10px;top:50%;transform:translateY(-50%);width:13px;height:13px;color:var(--text2);pointer-events:none}
+.bar .btn,.bar input{min-height:34px}
+.custom{margin-bottom:12px;padding:10px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2)}
+.custom .row{display:flex;gap:8px} .custom input{background:var(--surface);min-width:0}
+.custom .btn{background:var(--surface)}
+.custom p{margin-top:6px;font-size:.74rem;color:var(--text2);overflow-wrap:anywhere}
+.custom p.bad{color:var(--danger)} .custom p.warn{color:var(--warn)}
 
-.cat-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
-.cat-tab{padding:2px 9px;border-radius:20px;font-size:.72rem;cursor:pointer;background:var(--surface2);border:1px solid var(--border);color:var(--text2);user-select:none}
-.cat-tab:hover{border-color:var(--accent);color:var(--text)}
-.cat-tab.active{background:var(--accent);border-color:var(--accent);color:#fff}
-.cat-tab .cnt{opacity:.7;margin-left:2px}
+.explorer{display:grid;grid-template-columns:206px minmax(0,1fr);gap:14px}
+.rail{position:relative;display:flex;flex-direction:column;border-right:1px solid var(--border);padding-right:10px}
+.cat{display:flex;align-items:center;gap:6px;flex:none;height:25px;padding:0 7px;border:0;border-radius:5px;background:none;color:var(--text);font:inherit;font-size:.78rem;text-align:left;cursor:pointer}
+.cat:hover{background:var(--surface2)}
+.cat .cn{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cat .cnt{min-width:22px;text-align:right;color:var(--text2);font-size:.7rem;font-variant-numeric:tabular-nums}
+.cat .on{min-width:20px;padding:0 5px;border:1px solid var(--sel-border);border-radius:9px;background:var(--sel-bg);color:var(--accent2);font-size:.66rem;font-weight:600;line-height:15px;text-align:center;font-variant-numeric:tabular-nums}
+.cat.none:not(.active){opacity:.45}
+.cat.active{background:var(--accent);color:#fff;font-weight:600}
+.cat.active .cnt{color:inherit}
+.cat.sep{margin-bottom:9px;position:relative}
+.cat.sep::after{content:'';position:absolute;left:7px;right:7px;bottom:-5px;border-bottom:1px solid var(--border)}
+.results{display:flex;flex-direction:column;min-width:0}
+.rule-list{flex:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:4px;align-content:start;height:514px;min-height:180px;padding:1px 4px 1px 1px;overflow-y:auto;resize:vertical;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
 
-.rule-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:4px;max-height:360px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
-.rc{display:flex;align-items:center;gap:5px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;cursor:pointer;background:var(--surface);user-select:none;min-height:30px}
-.rc:hover{border-color:var(--accent);background:var(--surface2)}
+.rc{display:flex;align-items:center;gap:6px;height:31px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);cursor:pointer;user-select:none}
+.rc:hover{border-color:var(--accent)}
 .rc.sel{border-color:var(--sel-border);background:var(--sel-bg)}
-.rc.hl{border-left:3px solid var(--warn)}
-.rc.hl.sel{border-left:3px solid var(--accent2)}
-.rn{font-size:.78rem;font-weight:500;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rcat{font-size:.58rem;padding:1px 5px;border-radius:4px;background:var(--tag-bg);color:var(--text2);font-weight:500;flex-shrink:0;cursor:default}
-.rpre{font-size:.55rem;padding:1px 4px;border-radius:3px;background:var(--accent);color:#fff;flex-shrink:0;max-width:50px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:default}
-.rpol{font-size:.5rem;padding:1px 4px;border-radius:3px;flex-shrink:0;font-weight:600;cursor:default}
+.rc.hl{border-left:3px solid var(--warn);padding-left:6px}
+.rc.hl.sel{border-left-color:var(--accent2)}
+.rc:has(:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
+/* One checkbox look for cards and rows */
+.chk,.src input,.st .c-chk input{appearance:none;flex:none;width:14px;height:14px;margin:0;border:2px solid var(--border);border-radius:3px;background:var(--surface);color:#fff;font:.6rem/10px sans-serif;text-align:center}
+.src input,.st .c-chk input{cursor:pointer}
+.rc.sel .chk,.src input:checked,.st .c-chk input:checked{border-color:var(--accent2);background:var(--accent2)}
+.rc.sel .chk::after,.src input:checked::after,.st .c-chk input:checked::after{content:'\2713'}
+.rn{flex:1;min-width:0;padding:0;overflow:hidden;border:0;background:none;color:var(--text);font:inherit;font-size:.78rem;font-weight:500;line-height:1.5;text-align:left;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;outline:none}
+.hint,.rpol{flex:none;font-size:.58rem;padding:1px 5px;border-radius:3px}
+.hint{background:var(--tag-bg);color:var(--text2);font-weight:500}
+.rpol{font-weight:600}
 .rpol-proxy{background:#dbeafe;color:#1e40af} [data-theme="dark"] .rpol-proxy{background:#1e3a5f;color:#93c5fd}
 .rpol-direct{background:#d1fae5;color:#065f46} [data-theme="dark"] .rpol-direct{background:#064e3b;color:#6ee7b7}
 .rpol-reject{background:#fee2e2;color:#991b1b} [data-theme="dark"] .rpol-reject{background:#450a0a;color:#fca5a5}
-.chk{width:13px;height:13px;border:2px solid var(--border);border-radius:3px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:.6rem}
-.rc.sel .chk{border-color:var(--accent2);background:var(--accent2);color:#fff}
-.rc.sel .chk::after{content:'\2713'}
-.ss{margin-top:8px;padding:6px 10px;border-radius:6px;background:var(--surface2);border:1px solid var(--border);font-size:.78rem}
+.empty{padding:28px 20px;text-align:center;color:var(--text2);font-size:.82rem}
+.empty .btn{margin-top:10px}
+.rule-list .empty,.more{grid-column:1/-1}
+.more{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 2px;font-size:.74rem;color:var(--text2)}
+.ss{margin-top:10px;font-size:.78rem;color:var(--text2)}
 .sc{color:var(--accent2);font-weight:600}
+@media(max-width:760px){
+  .explorer{grid-template-columns:minmax(0,1fr);gap:10px}
+  .rail{flex-direction:row;gap:6px;padding:0 0 6px;border:0;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+  .cat{height:32px;padding:0 10px;border:1px solid var(--border);border-radius:16px}
+  .cat .cnt{min-width:0}
+  .cat.active{border-color:var(--accent)}
+  .cat.sep{margin:0} .cat.sep::after{display:none}
+  .search-box{flex-basis:100%} .bar .btn{flex:1;padding:5px 8px}
+  .rule-list{height:432px}
+  .rc{height:32px}
+}
 
-/* Selected panel header */
-.sel-hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+/* Selected rules */
+.sel-hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .sel-hdr h2{margin:0}
-.sel-actions{display:flex;gap:4px}
+.sel-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.limit{margin-bottom:8px;font-size:.78rem;font-weight:500;color:var(--danger)}
 
-.st{width:100%;border-collapse:collapse}
-.st tr{transition:background .15s,border-color .15s}
-.st td{padding:3px 6px;font-size:.78rem;border-bottom:1px solid var(--border);vertical-align:middle}
-.st .drag-cell{width:28px;padding-right:0}
-.st .drag-handle{position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:20px;color:var(--text2);cursor:grab;user-select:none}
+.st{width:100%;border-collapse:collapse;table-layout:fixed}
+.st th{padding:4px 6px;border-bottom:1px solid var(--border);color:var(--text2);font-size:.72rem;font-weight:500;text-align:left}
+.st td{padding:4px 6px;font-size:.78rem;border-bottom:1px solid var(--border);vertical-align:middle}
+.c-drag{width:26px} .c-chk{width:28px} .c-site{width:33%} .c-ip{width:21%} .c-pol{width:104px} .c-rm{width:34px}
+.st .drag-cell{padding-right:0}
+.st .drag-handle{position:relative;display:inline-flex;align-items:center;justify-content:center;width:18px;height:20px;border-radius:4px;color:var(--text2);cursor:grab;user-select:none}
 .st .drag-handle::before,.st .drag-handle::after{
   content:'';
   width:3px;
@@ -98,13 +141,27 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 .st tr.dragging .drag-handle{cursor:grabbing;color:var(--accent)}
 .st tr.drop-before td{box-shadow:inset 0 2px 0 var(--accent)}
 .st tr.drop-after td{box-shadow:inset 0 -2px 0 var(--accent)}
-.st .sn{font-weight:500} .st .ss2{font-family:monospace;font-size:.7rem;color:var(--text2)}
-.st select{padding:2px 6px;font-size:.72rem;border-radius:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text)}
-.st .srm{cursor:pointer;color:var(--danger);font-size:.8rem;padding:2px 6px;border:none;background:none;line-height:1}
-.st .srm:hover{color:var(--text)}
-.st input[type="checkbox"]{width:14px;height:14px;accent-color:var(--accent2);cursor:pointer;vertical-align:middle}
+.st .sn{font-weight:500;overflow-wrap:anywhere}
+.st .c-chk input{vertical-align:middle}
+.st select{padding:3px 6px;font-size:.74rem;border-radius:4px}
+.srm{cursor:pointer;color:var(--danger);font-size:.8rem;padding:2px 6px;border:none;background:none;line-height:1}
+.srm:hover{color:var(--text)}
+.src{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:.72rem;font-weight:400;color:var(--text);min-width:0}
+label.src{cursor:pointer}
+.src .mono{overflow-wrap:anywhere;font-size:.7rem;line-height:1.35}
+.src.off .mono{color:var(--text2);opacity:.75}
+@media(max-width:760px){
+  .st,.st tbody{display:block} .st thead,.st colgroup{display:none}
+  .st tr{display:grid;grid-template-columns:22px 24px minmax(0,1fr) 100px 30px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)}
+  .st td{padding:2px 3px;border:0} .st td.na{display:none}
+  .st .c-site,.st .c-ip{grid-column:3/-1;grid-row:auto;width:auto}
+  .st .c-pol,.st .c-rm{grid-row:1;width:auto} .st .c-pol{grid-column:4} .st .c-rm{grid-column:5}
+  .src{min-height:24px}
+  .st tr.drop-before td,.st tr.drop-after td{box-shadow:none}
+  .st tr.drop-before{box-shadow:inset 0 2px 0 var(--accent)} .st tr.drop-after{box-shadow:inset 0 -2px 0 var(--accent)}
+}
 
-.fnote{margin-top:6px;font-size:.72rem;color:var(--text2)}
+.fnote{margin-top:6px;font-size:.74rem;color:var(--text2)}
 .ft{display:inline-block;padding:0 5px;border-radius:3px;font-weight:500}
 .ft.w{background:#f8d7da;color:var(--danger)} [data-theme="dark"] .ft.w{background:#3b1f1f}
 .ft.ok{background:var(--tag-bg);color:var(--accent)}
@@ -133,55 +190,88 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 .ob pre{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:10px 12px;padding-right:60px;font-size:.74rem;font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow-y:auto;color:var(--text);line-height:1.5}
 .ob .btn-copy{position:absolute;top:6px;right:6px}
 .ol{font-size:.72rem;color:var(--text2);margin-bottom:3px;font-weight:500}
-.empty{padding:28px 20px;text-align:center;color:var(--text2);font-size:.82rem}
 </style>
 </head>
 <body>
 <div class="container">
   <div class="hdr">
-    <div><h1><span>ssconv</span> Request Builder</h1><div class="sub">Browse rule sets, compose requests, generate backend URLs and CLI commands</div></div>
-    <button class="tbtn" id="themeToggle">Dark</button>
+    <div><h1><span>ssconv</span> Request Builder</h1><div class="sub">Subscription &amp; rule-set converter</div></div>
+    <div class="hdr-act">
+      <button type="button" class="tbtn" id="importOpen" aria-expanded="false" aria-controls="importForm">Import URL</button>
+      <button class="tbtn" id="themeToggle">Dark</button>
+    </div>
   </div>
+  <form class="custom" id="importForm" hidden>
+    <div class="row">
+      <input type="text" id="importInput" placeholder="Paste an ssconv /convert URL (?q=... or query params), q token, or JSON" aria-label="URL, q token, or JSON to import" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="importMsg">
+      <button type="submit" class="btn">Apply</button>
+    </div>
+    <p id="importMsg" role="status" hidden></p>
+  </form>
 
-  <div class="panel">
+  <div class="panel" id="rulesPanel">
     <h2>Rule Sets</h2>
-    <div class="search-box"><span class="si">&#x1F50D;</span><input type="text" id="search" placeholder="Search rules..." autocomplete="off"></div>
-    <div class="cat-tabs" id="catTabs"></div>
-    <div class="rule-list" id="ruleList"></div>
-    <div class="ss"><span class="sc" id="selCount">0</span> selected</div>
+    <div class="bar">
+      <div class="search-box">
+        <svg class="si" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="6.8" cy="6.8" r="5"/><path d="m10.6 10.6 4 4"/></svg>
+        <input type="search" id="search" placeholder="Search by name, set or keyword" aria-label="Search rule sets" autocomplete="off" spellcheck="false">
+      </div>
+      <button type="button" class="btn" id="fDual" aria-pressed="false" title="Only rules with both Site and IP">Has Site + IP</button>
+      <button type="button" class="btn" id="fSel" aria-pressed="false" title="Show selected rules only">Selected only</button>
+      <button type="button" class="btn" id="customOpen" aria-expanded="false" aria-controls="customForm">+ Custom Rule</button>
+    </div>
+    <form class="custom" id="customForm" hidden>
+      <label for="customInput">Rule source</label>
+      <div class="row">
+        <input type="text" id="customInput" list="customList" placeholder="geosite:name, geoip:name, asn:13335 or https://example.com/rules.yaml" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="customMsg">
+        <button type="submit" class="btn">Add</button>
+      </div>
+      <datalist id="customList"></datalist>
+      <p id="customMsg" role="status" hidden></p>
+    </form>
+    <div class="explorer">
+      <nav class="rail" id="catTabs" aria-label="Rule categories"></nav>
+      <div class="results">
+        <div class="rule-list" id="ruleList"></div>
+      </div>
+    </div>
+    <div class="ss" id="selSummary" aria-live="polite"><span class="sc" id="selCount">0</span> selected</div>
   </div>
 
   <div class="panel" id="selPanel" style="display:none">
     <div class="sel-hdr">
       <h2>Selected Rules &amp; Policies</h2>
       <div class="sel-actions">
-        <button class="btn btn-sm" id="chkAll" title="Check all rows">All</button>
-        <button class="btn btn-sm" id="chkNone" title="Uncheck all rows">None</button>
-        <button class="btn btn-sm" id="chkInvert" title="Invert checks">Invert</button>
-        <button class="btn btn-sm" id="rmChecked" title="Remove checked rows from selection" style="color:var(--danger)">Remove checked</button>
+        <button type="button" class="btn btn-sm" id="chkAll" title="Check all rows">All</button>
+        <button type="button" class="btn btn-sm" id="chkNone" title="Uncheck all rows">None</button>
+        <button type="button" class="btn btn-sm" id="chkInvert" title="Invert checks">Invert</button>
+        <button type="button" class="btn btn-sm btn-danger" id="rmChecked" title="Remove checked rows">Remove checked</button>
       </div>
     </div>
-    <table class="st"><tbody id="selBody"></tbody></table>
+    <p class="limit" id="limitNote" role="status" hidden></p>
+    <table class="st">
+      <thead><tr><th class="c-drag"></th><th class="c-chk"></th><th>Rule</th><th class="c-site">Site</th><th class="c-ip">IP</th><th class="c-pol">Policy</th><th class="c-rm"></th></tr></thead>
+      <tbody id="selBody"></tbody>
+    </table>
   </div>
 
   <div class="cfg">
     <div class="panel">
       <h2>Configuration</h2>
-      <div class="fr"><label>Subscription Source(s) <span style="color:var(--text2)">(pipe or newline separated)</span></label><textarea id="subUrl" placeholder="https://example.com/your-subscription-url&#10;hysteria2://host:443/?password=secret"></textarea></div>
+      <div class="fr"><label for="subUrl">Subscription Source(s) (pipe or newline separated)</label><textarea id="subUrl" placeholder="https://example.com/your-subscription-url&#10;hysteria2://host:443/?password=secret"></textarea></div>
       <div class="fri">
-        <div><label>Source Family</label><select id="sourceFamily"><option value="Clash">Clash (YAML)</option><option value="Surge">Surge (.list)</option><option value="Loon">Loon (.list)</option><option value="QuantumultX">QuantumultX (.list)</option><option value="Shadowrocket">Shadowrocket (.list)</option><option value="AdGuard">AdGuard (.txt, inline only)</option></select></div>
-        <div><label>Final Policy</label><select id="finalPolicy"><option value="Proxy">Proxy</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select></div>
+        <div><label for="finalPolicy">Final Policy</label><select id="finalPolicy"><option value="Proxy">Proxy</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select></div>
+        <div><label for="mode">Rule Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="mrs">MRS Provider (low memory)</option><option value="inline">Inline</option></select></div>
       </div>
       <div class="fri">
-        <div><label>Rule Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="mrs">MRS Provider (low memory)</option><option value="inline">Inline</option></select></div>
-        <div><label>DNS Mode</label><select id="dnsMode"><option value="fake-ip">fake-ip</option><option value="redir-host">redir-host</option></select></div>
+        <div><label for="dnsMode">DNS Mode</label><select id="dnsMode"><option value="fake-ip">fake-ip</option><option value="redir-host">redir-host</option></select></div>
+        <div><label for="backendUrl">Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694"></div>
       </div>
-      <div class="fr"><label>Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694"></div>
-      <div class="fnote" id="familyNote"></div>
+      <div class="fnote" id="modeNote" hidden></div>
     </div>
     <div class="panel">
       <h2>Generated Output</h2>
-      <div id="out"><p class="empty">Select rule sets and enter subscription sources to generate output.</p></div>
+      <div id="out"><p class="empty">Enter a subscription URL or select rules.</p></div>
     </div>
   </div>
 
@@ -190,15 +280,24 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
       <h2>Tailscale Outbounds</h2>
       <button class="btn btn-sm" id="tsAdd">+ Add Tailscale</button>
     </div>
-    <div class="fnote">Phones allow one VPN at a time, so this puts your tailnet inside the same Mihomo config; a subscription is still required. Auth keys are saved in this browser and become part of the generated URLs.</div>
+    <div class="fnote">Auth keys are stored in localStorage and included in generated URLs.</div>
     <div id="tsList"></div>
   </div>
 </div>
 
 <script>
-let allRules=[], selected=new Map(), activeCat='All';
-let dragName=null, dropBeforeName=null, dropMarkerName=null, dropMarkerPos=null;
-const STATE_KEY='ssconv-state-v1';
+const PARTS=['site','ip'];            // Site = geosite domains, IP = geoip/asn ranges
+const PART_NAMES={site:'Site',ip:'IP'};
+const POLICIES=['Proxy','DIRECT','REJECT'];
+const RARE_POLICIES=['Auto','REJECT-DROP','PASS']; // valid too, but only offered where an import uses one
+const MAX_SOURCES=100;                // the backend's MAX_RULE_SETS_PER_REQUEST
+const STATE_KEY='ssconv-state-v2', OLD_STATE_KEY='ssconv-state-v1';
+
+let categories=[], catalog=new Map(), bySource=new Map(), unlisted=[];
+let selected=new Map();               // rule id -> {site, ip, policy}, in row order
+let activeCat='All', loaded=false;
+const filters={dual:false,selected:false};
+let dragId=null, dropBeforeId=null, dropMarkerId=null, dropMarkerPos=null;
 
 const DEFAULT_BACKEND='http://127.0.0.1:7694';
 
@@ -209,19 +308,6 @@ function deriveBackendUrl(){
   const proto=window.location.protocol;
   if(proto==='http:'||proto==='https:')return proto+'//'+window.location.hostname+':'+BACKEND_PORT;
   return null;
-}
-
-function resolveBackendUrl(){
-  // 1. Previously saved/manual value
-  try{
-    const raw=localStorage.getItem(STATE_KEY);
-    if(raw){const s=JSON.parse(raw);if(typeof s.backendUrl==='string'&&s.backendUrl)return s.backendUrl}
-  }catch{}
-  // 2. Derive from page origin (http/https only)
-  const derived=deriveBackendUrl();
-  if(derived)return derived;
-  // 3. Hardcoded fallback
-  return DEFAULT_BACKEND;
 }
 
 // Tailscale outbounds as the form holds them: list fields stay raw text, selects keep their option value.
@@ -240,178 +326,345 @@ const TS_OPTIONS={
 let tsList=[], tsSeq=0;
 
 const DEFAULT_SELECTED=[
-  'AdvertisingLite','Hijacking',
-  'OpenAI','Claude','Gemini',
-  'Google','Apple','Microsoft','GitHub','Cloudflare',
-  'GlobalMedia',
-  'Steam','Epic','Xbox','PlayStation',
-  'GlobalScholar',
-  'GeoSite CN','GeoIP CN',
+  'geosite:category-ads','geosite:category-httpdns-cn',
+  'geosite:openai','geosite:anthropic','geosite:google-gemini',
+  'geosite:google','geosite:apple','geosite:microsoft','geosite:github','geosite:cloudflare',
+  'geosite:category-entertainment',
+  'geosite:steam','geosite:epicgames','geosite:xbox','geosite:playstation',
+  'geosite:category-scholar-!cn',
+  'geosite:cn', // Site and IP
 ];
 
-function seedDefaults(){
-  DEFAULT_SELECTED.forEach(name=>{
-    const m=allRules.find(r=>r.name===name);
-    if(m)selected.set(name,{policy:m.policy||'Proxy',preset:m.preset||null});
-  });
+// ---- Rules ----
+
+// What the search looks at: exact handles (name, set, source), words of the name, keywords
+function indexWords(r){
+  const sources=PARTS.map(p=>r.src[p]).filter(Boolean);
+  r.handles=[r.name,...sources,...sources.map(s=>s.replace(/^\w+:/,''))].map(s=>s.toLowerCase());
+  r.nameWords=r.name.toLowerCase().split(/[\s()]+/);
+  r.tags=r.tags||[];
+  r.words=[...r.handles,...r.nameWords,...r.tags];
 }
 
+function loadCatalog(data){
+  categories=data.categories;
+  data.rules.forEach(r=>{
+    r.src={};
+    if(r.site)r.src.site='geosite:'+r.site;
+    if(r.ip)r.src.ip='geoip:'+r.ip;
+    catalog.set(r.id,r);
+    PARTS.forEach(p=>{if(r.src[p])bySource.set(r.src[p],{rule:r,part:p})});
+    indexWords(r);
+  });
+  ['geosite','geoip'].forEach(kind=>data.unlisted[kind].forEach(s=>unlisted.push(kind+':'+s)));
+}
+
+// A rule outside the catalog; its id is its source: geosite:x, geoip:x, asn:1 or a URL
+const customRules=new Map();
+function customRule(id){
+  if(!customRules.has(id)){
+    const part=isIp(id)?'ip':'site';
+    let name=id.replace(/^asn:/,'AS').replace(/^geo(site|ip):/,'');
+    if(isUrl(id))name=id.split(/[?#]/)[0].replace(/\/+$/,'').split('/').pop().replace(/\.(ya?ml|list|txt)$/i,'')||'Custom';
+    customRules.set(id,{id,name,category:'Custom',src:{[part]:id},defaultParts:[part],policy:'Proxy',custom:true});
+    indexWords(customRules.get(id));
+  }
+  return customRules.get(id);
+}
+const isUrl=s=>/^https?:\/\//i.test(s);
+const isIp=id=>/^(geoip|asn):/.test(id);
+const ruleOf=id=>catalog.get(id)||customRule(id);
+const allRules=()=>[...catalog.values(),...[...selected.keys()].filter(id=>!catalog.has(id)).map(customRule)];
+const isDual=r=>!!(r.src.site&&r.src.ip);
+
+function seedDefaults(){
+  DEFAULT_SELECTED.filter(id=>catalog.has(id)).forEach(id=>selected.set(id,defaultState(catalog.get(id))));
+}
+
+function defaultState(r){
+  return{site:r.defaultParts.includes('site'),ip:r.defaultParts.includes('ip'),policy:r.policy};
+}
+
+// The first matching rule wins, so a new rule goes above the first selected set that already contains it.
+function place(rule,state){
+  const rows=[...selected];
+  let at=rows.findIndex(([id])=>(rule.within||[]).includes(id)||(!rule.catchAll&&ruleOf(id).catchAll));
+  if(at<0)at=rows.length;
+  rows.splice(at,0,[rule.id,state]);
+  selected=new Map(rows);
+}
+
+function toggle(id){
+  if(selected.has(id))selected.delete(id);
+  else place(ruleOf(id),defaultState(ruleOf(id)));
+  selectionChanged();
+}
+
+function setPart(id,part,on){
+  if(!selected.has(id)){
+    if(!on)return;
+    place(ruleOf(id),{site:false,ip:false,policy:ruleOf(id).policy});
+  }
+  const v=selected.get(id);
+  v[part]=on;
+  if(!v.site&&!v.ip)selected.delete(id);
+  selectionChanged();
+}
+
+// All Site rules first in row order, then IP rules in row order
+function emitted(){
+  const rows=[];
+  selected.forEach((v,id)=>PARTS.forEach(part=>{
+    if(v[part])rows.push({part,source:ruleOf(id).src[part],policy:v.policy,rule:ruleOf(id)});
+  }));
+  return PARTS.flatMap(p=>rows.filter(r=>r.part===p));
+}
+
+// ---- Saved state ----
+
 function persistState(){
+  if(!loaded)return; // without the catalog the selection is empty; do not save that over the real one
   const state={
     activeCat,
-    sourceFamily:$('#sourceFamily').val(),
     finalPolicy:$('#finalPolicy').val(),
     mode:$('#mode').val(),
     dnsMode:$('#dnsMode').val(),
     backendUrl:$('#backendUrl').val(),
     subUrl:$('#subUrl').val(),
     tailscaleOutbounds:tsList,
-    selected:Array.from(selected.entries())
+    selected:Array.from(selected.entries(),([id,v])=>[id,catalog.has(id)?v:{...v,custom:true}])
   };
   try{localStorage.setItem(STATE_KEY,JSON.stringify(state))}catch{}
 }
 
-function restoreState(){
-  let raw;
-  try{raw=localStorage.getItem(STATE_KEY)}catch{}
-  if(!raw)return false;
+function readState(key){
   try{
-    const s=JSON.parse(raw);
-    if(typeof s.activeCat==='string')activeCat=s.activeCat;
-    if(typeof s.sourceFamily==='string')$('#sourceFamily').val(s.sourceFamily);
-    // Outbounds first: the Tailscale policy option only exists while there are some
-    restoreTs(s.tailscaleOutbounds);
-    if(typeof s.finalPolicy==='string')$('#finalPolicy').val(s.finalPolicy==='Tailscale'&&!tsList.length?'Proxy':s.finalPolicy);
-    if(typeof s.mode==='string')$('#mode').val(s.mode);
-    if(typeof s.dnsMode==='string')$('#dnsMode').val(s.dnsMode);
-    if(typeof s.backendUrl==='string')$('#backendUrl').val(s.backendUrl);
-    if(typeof s.subUrl==='string')$('#subUrl').val(s.subUrl);
-    if(Array.isArray(s.selected)){
-      const valid=new Set(allRules.map(r=>r.name));
-      selected=new Map(s.selected.filter(([name,v])=>valid.has(name)&&v&&typeof v.policy==='string'));
-      syncTsPolicy();
-    }
-    return true;
-  }catch{return false}
+    const s=JSON.parse(localStorage.getItem(key));
+    return s&&typeof s==='object'?s:null;
+  }catch{return null}
+}
+
+function restoreState(){
+  const s=readState(STATE_KEY);
+  const old=s?null:readState(OLD_STATE_KEY);
+  if(old&&old.sourceFamily==='AdGuard')delete old.mode; // that family forced inline mode
+  if(s||old)restoreSettings(s||old);
+  // v1 selections name blackmatrix7 rules, which no longer exist: start those from the defaults
+  if(!s||!Array.isArray(s.selected)){seedDefaults();return}
+  if(typeof s.activeCat==='string')activeCat=s.activeCat;
+  s.selected.forEach(row=>{
+    const [id,v]=Array.isArray(row)?row:[];
+    if(typeof id!=='string'||!v||typeof v.policy!=='string')return;
+    if(!catalog.has(id)&&!(v.custom&&parseSource(id).id===id))return;
+    const src=ruleOf(id).src,state={site:!!(v.site&&src.site),ip:!!(v.ip&&src.ip),policy:v.policy};
+    if(state.site||state.ip)selected.set(id,state);
+  });
+  syncTsPolicy();
+}
+
+function restoreSettings(s){
+  const pick=(id,v)=>{if(typeof v==='string'&&$(id).find('option').is((_,o)=>o.value===v))$(id).val(v)};
+  if(RARE_POLICIES.includes(s.finalPolicy))offerFinal(s.finalPolicy);
+  // Outbounds first: the Tailscale policy option only exists while there are some
+  restoreTs(s.tailscaleOutbounds);
+  pick('#finalPolicy',s.finalPolicy);
+  pick('#mode',s.mode);
+  pick('#dnsMode',s.dnsMode);
+  if(typeof s.backendUrl==='string')$('#backendUrl').val(s.backendUrl);
+  if(typeof s.subUrl==='string')$('#subUrl').val(s.subUrl);
+}
+
+$.getJSON('rulesets.json').done(d=>{
+  loadCatalog(d);
+  loaded=true;
+  restoreState();
+}).fail(()=>{
+  $('#ruleList').html('<div class="empty">Could not load rulesets.json. Open via an HTTP server (e.g. <span class="mono">python3 -m http.server</span>).</div>');
+}).always(()=>{
+  // Backend URL: a saved value wins, then the page's own host, then the fallback
+  if(!$('#backendUrl').val())$('#backendUrl').val(deriveBackendUrl()||DEFAULT_BACKEND);
+  if(loaded)render();
+  bindEvents();gen();
+});
+
+// Theme
+function setTheme(t){$('html').attr('data-theme',t);$('#themeToggle').text(t==='light'?'Dark':'Light');localStorage.setItem('ssconv-theme',t)}
+$(()=>{setTheme(localStorage.getItem('ssconv-theme')||'light');$('#themeToggle').on('click',()=>setTheme($('html').attr('data-theme')==='light'?'dark':'light'))});
+
+// ---- Explorer ----
+
+const query=()=>$('#search').val().trim().toLowerCase();
+
+// Rules that pass the search and the filter buttons, in any category, best match first
+function matches(){
+  const terms=query().split(/\s+/).filter(Boolean),q=terms.join(' ');
+  const score=r=>!q||r.handles.includes(q)?0:r.nameWords.includes(q)?1:r.tags.includes(q)?2:r.words.some(w=>w.startsWith(q))?3:4;
+  return allRules()
+    .filter(r=>(!filters.dual||isDual(r))&&(!filters.selected||selected.has(r.id))
+      &&terms.every(t=>r.words.some(w=>w.includes(t))))
+    .map(r=>[score(r),q&&r.category==='Bundles'?1:0,r.featured?0:1,r])
+    .sort((a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2]||a[3].name.localeCompare(b[3].name))
+    .map(m=>m[3]);
+}
+
+const inCat=(r,cat)=>cat==='All'||(cat==='Featured'?!!r.featured:r.category===cat);
+
+function railCats(){
+  const cats=['All','Featured',...categories.map(c=>c.name)];
+  if([...selected.keys()].some(id=>!catalog.has(id)))cats.push('Custom');
+  return cats;
+}
+
+function catTip(cat){
+  if(cat==='All')return 'All rule sets, featured first';
+  if(cat==='Featured')return 'Commonly used rule sets';
+  if(cat==='Custom')return 'Custom rules you added';
+  return categories.find(c=>c.name===cat)?.tip||'';
+}
+
+function renderRail(){
+  const found=matches(),picked=[...selected.keys()].map(ruleOf),cats=railCats(),$rail=$('#catTabs');
+  const focused=$rail.has(document.activeElement).length;
+  $rail.html(cats.map(c=>{
+    const n=found.filter(r=>inCat(r,c)).length,on=picked.filter(r=>inCat(r,c)).length;
+    return '<button type="button" class="cat'+(c===activeCat?' active':'')+(n?'':' none')+(c==='Featured'?' sep':'')+'" data-cat="'+esc(c)+'" title="'+esc(catTip(c))+'"'+(c===activeCat?' aria-current="true"':'')+'>'
+      +'<span class="cn">'+esc(c)+'</span>'
+      +(on?'<span class="on" title="'+on+' selected">'+on+'<span class="vh"> selected</span></span>':'')
+      +'<span class="cnt">'+n+'</span></button>';
+  }).join(''));
+  if(focused)$rail.find('.active').trigger('focus');
+}
+
+function showCat(cat){
+  activeCat=cat;
+  renderRail();renderList();persistState();
+  $('#ruleList').scrollTop(0);
+  // Narrow screens: bring the chosen category into the strip without moving the page
+  const rail=$('#catTabs')[0],tab=$('#catTabs .active')[0];
+  if(tab)rail.scrollLeft=tab.offsetLeft-rail.offsetLeft-(rail.clientWidth-tab.offsetWidth)/2;
+}
+
+// Site is the norm, so only IP ranges get a hint; the parts themselves are chosen in the Selected table
+function hintHtml(r){
+  if(!r.src.ip)return '';
+  return r.src.site?'<span class="hint" title="Also has an IP set (toggle under Selected Rules)">+IP</span>'
+    :'<span class="hint" title="Matches IP ranges only">IP</span>';
+}
+
+function cardHtml(r){
+  const about=[r.name,...PARTS.map(p=>r.src[p]),r.note].filter(Boolean).join('\n');
+  return '<div class="rc'+(r.featured?' hl':'')+'" data-id="'+esc(r.id)+'" title="'+esc(about)+'"><span class="chk" aria-hidden="true"></span>'
+    +'<button type="button" class="rn">'+esc(r.name)+'</button>'+hintHtml(r)+'<span class="rpol"></span></div>';
+}
+
+function renderList(){
+  if(!loaded)return;
+  if(!railCats().includes(activeCat))activeCat='All';
+  const q=$('#search').val().trim(),found=matches(),shown=found.filter(r=>inCat(r,activeCat)),$l=$('#ruleList');
+  $l.html(shown.map(cardHtml).join(''));
+  if(!shown.length){
+    const $e=$('<div>',{class:'empty'}).append($('<div>').text(
+      q?'Nothing in '+activeCat+' matches \u201c'+q+'\u201d'
+      :filters.selected?'Nothing selected in '+activeCat+' yet':'No rule sets match these filters')).appendTo($l);
+    if(found.length)$e.append($('<button>',{type:'button',class:'btn','data-cat':'All'}).text('Show '+found.length+' in all categories'));
+  }
+  // The rest of MetaCubeX's sets are one click away as custom rules
+  if(q.length>1&&activeCat==='All'&&!filters.dual&&!filters.selected){
+    const more=unlisted.filter(s=>s.includes(q.toLowerCase())&&!selected.has(s)).sort((a,b)=>a.length-b.length);
+    if(more.length)$l.append($('<div>',{class:'more'}).append(
+      $('<span>').text('More MetaCubeX sets:'),
+      more.slice(0,8).map(s=>$('<button>',{type:'button',class:'btn btn-sm mono','data-add':s,title:'Add '+s+' as a custom rule'}).text('+ '+s)),
+      more.length>8?$('<span>').text('and '+(more.length-8)+' more'):''));
+  }
+  syncCards();
+}
+
+function polClass(p){return p==='REJECT'?'rpol rpol-reject':p==='DIRECT'?'rpol rpol-direct':'rpol rpol-proxy'}
+
+// Selection changes only touch the cards' state, so focus and scroll position stay put
+function syncCards(){
+  $('#ruleList .rc').each(function(){
+    const r=ruleOf(this.dataset.id),v=selected.get(r.id),policy=v?v.policy:r.policy,$c=$(this);
+    $c.toggleClass('sel',!!v);
+    $c.find('.rn').attr('aria-pressed',!!v);
+    $c.find('.rpol').attr({class:polClass(policy),title:POLICY_TIPS[policy]||policy}).text(policy);
+  });
 }
 
 const POLICY_TIPS={
   'Proxy':'Route through proxy server',
   'DIRECT':'Connect directly, bypass proxy',
   'REJECT':'Block / reject the connection',
-  'Tailscale':'Route through your Tailscale network'
-};
-const CAT_TIPS={
-  'Streaming':'Video, music, and media streaming services',
-  'Big Tech':'Major platform core services (Apple, Google, Microsoft, Amazon)',
-  'Messaging':'Chat and communication platforms',
-  'AI':'AI and LLM services',
-  'Gaming':'Game platforms and services',
-  'Social':'Social networks and communities',
-  'Infrastructure':'Developer tools, cloud, CDN, and hosting',
-  'System':'DNS, networking, certificates, VPN, and routing',
-  'Domestic':'China mainland aggregate rules and presets',
-  'Reference':'News, knowledge, and education',
-  'Finance':'Payment, banking, and crypto',
-  'Shopping':'E-commerce and retail',
-  'Ads':'Advertising, tracking, and privacy blocking',
-  'Misc':'Other services not fitting a specific category',
+  'Tailscale':'Route through Tailscale'
 };
 
-$.getJSON('rulesets.json').done(d=>{
-  allRules=d;
-  if(!restoreState())seedDefaults();
-  // Backend URL: saved/manual value wins, then derived, then fallback
-  if(!$('#backendUrl').val())$('#backendUrl').val(resolveBackendUrl());
-}).always(()=>{buildTabs();render();updateNote();bindEvents();gen()});
+function render(){renderList();renderRail();renderSel()}
+function selectionChanged(){syncCards();renderRail();renderSel();gen()}
 
-// Theme
-function setTheme(t){$('html').attr('data-theme',t);$('#themeToggle').text(t==='light'?'Dark':'Light');localStorage.setItem('ssconv-theme',t)}
-$(()=>{setTheme(localStorage.getItem('ssconv-theme')||'light');$('#themeToggle').on('click',()=>setTheme($('html').attr('data-theme')==='light'?'dark':'light'))});
+// ---- Custom rules ----
 
-// Categories
-function buildTabs(){
-  const cats=new Map([['All',allRules.length],['Highlighted',allRules.filter(r=>r.highlight).length]]);
-  allRules.forEach(r=>cats.set(r.category,(cats.get(r.category)||0)+1));
-  const $t=$('#catTabs').empty();
-  cats.forEach((n,c)=>{
-    const tip=CAT_TIPS[c]||c;
-    $('<div>',{class:'cat-tab'+(c===activeCat?' active':''),title:tip})
-      .html(esc(c)+'<span class="cnt">'+n+'</span>')
-      .on('click',()=>{activeCat=c;buildTabs();render();persistState()})
-      .appendTo($t);
-  });
-}
-
-// Filtered list
-function getFiltered(){
-  const q=$('#search').val().toLowerCase();
-  return allRules.filter(r=>{
-    if(activeCat==='Highlighted'&&!r.highlight)return false;
-    if(activeCat!=='All'&&activeCat!=='Highlighted'&&r.category!==activeCat)return false;
-    if(q&&!r.name.toLowerCase().includes(q)&&!(r.tags||[]).some(t=>t.includes(q)))return false;
-    return true;
-  });
-}
-
-function polClass(p){return p==='REJECT'?'rpol rpol-reject':p==='DIRECT'?'rpol rpol-direct':'rpol rpol-proxy'}
-
-// Render — stable sort: highlighted first, then alpha. Never reorder by selection.
-function render(){
-  let f=getFiltered();
-  f.sort((a,b)=>{
-    const ha=a.highlight?0:1,hb=b.highlight?0:1;
-    if(ha!==hb)return ha-hb;
-    return a.name.localeCompare(b.name);
-  });
-  const $l=$('#ruleList').empty();
-  if(!f.length){$l.html('<div class="empty">No matching rule sets</div>');return}
-  f.forEach(r=>{
-    const s=selected.has(r.name);
-    const pol=s?selected.get(r.name).policy:(r.policy||'Proxy');
-    const polTip=POLICY_TIPS[pol]||pol;
-    const catTip=CAT_TIPS[r.category]||r.category;
-    const pre=r.preset?'<span class="rpre" title="Preset source: '+esc(r.preset)+'">'+esc(r.preset)+'</span>':'';
-    const tagStr=(r.tags||[]).join(', ');
-    const cardTitle=r.name+(tagStr?' \u2014 tags: '+tagStr:'');
-    $('<div>',{class:'rc'+(r.highlight?' hl':'')+(s?' sel':''),'data-name':r.name,title:cardTitle})
-      .html('<div class="chk"></div><span class="rn">'+esc(r.name)+'</span>'+pre
-        +'<span class="'+polClass(pol)+'" title="Default policy: '+esc(polTip)+'">'+esc(pol)+'</span>'
-        +'<span class="rcat" title="'+esc(catTip)+'">'+esc(r.category)+'</span>')
-      .on('click',function(){toggle($(this).data('name'))})
-      .appendTo($l);
-  });
-  $('#selCount').text(selected.size);
-  renderSel();
-}
-
-function toggle(name){
-  if(selected.has(name))selected.delete(name);
-  else{
-    const m=allRules.find(r=>r.name===name);
-    selected.set(name,{policy:m?.policy||'Proxy',preset:m?.preset||null});
+// Returns {id} with the source written the way the backend expects it, or {error}
+function parseSource(text){
+  let s=text.trim();
+  if(!s)return{error:'Enter a rule source first.'};
+  if(isUrl(s)){
+    let url,path;try{url=new URL(s);path=decodeURIComponent(url.pathname)}catch{return{error:'This is not a valid URL.'}}
+    // A link to a MetaCubeX set is the same as its short name, and the short name also works in MRS mode
+    const meta=/\/meta-rules-dat\b.*\/geo\/(geosite|geoip)\/(?:classical\/)?([^/]+)\.(?:yaml|list|mrs)$/i.exec(path);
+    if(meta)return parseSource(meta[1]+':'+meta[2]);
+    if(/\.mrs$/i.test(url.pathname))return{error:'Custom .mrs files are not supported. Link to the .yaml or .list version instead.'};
+    return{id:url.href.replace(/,/g,'%2C')}; // a comma would end the entry in the query URL
   }
-  render();gen();
+  const m=/^(geosite|geoip|asn)\s*:\s*(\S+)$/i.exec(s);
+  if(!m)return{error:'Start with geosite:, geoip:, asn: or https://'};
+  const kind=m[1].toLowerCase(),name=m[2].toLowerCase();
+  if(kind==='asn'){
+    const n=/^(?:as)?(\d{1,10})$/.exec(name);
+    return n?{id:'asn:'+n[1]}:{error:'An ASN is a number, for example asn:13335'};
+  }
+  return/^(?!.*\.\.)[a-z0-9][a-z0-9._!@-]*$/.test(name)?{id:kind+':'+name}:{error:'Set names use only letters, digits and . _ - ! @'};
 }
+
+function addCustom(text){
+  const say=(msg,cls)=>$('#customMsg').prop('hidden',!msg).attr('class',cls||'').text(msg);
+  const {id,error}=parseSource(text);
+  if(error){say(error,'bad');$('#customInput').attr('aria-invalid','true').trigger('focus');return false}
+  $('#customInput').attr('aria-invalid',null);
+  const hit=bySource.get(id),listed=hit?hit.rule.id:id,part=hit?hit.part:PARTS.find(p=>customRule(id).src[p]);
+  const name=hit?hit.rule.name+' '+PART_NAMES[part]:id;
+  if(selected.get(listed)?.[part]){say(name+' is already selected.');return true}
+  setPart(listed,part,true);
+  renderList();
+  if(!hit&&/^geo/.test(id)&&!unlisted.includes(id))
+    say('Added '+id+' (not in catalog; verify spelling).','warn');
+  else say('');
+  return true;
+}
+
+function toggleCustomForm(){
+  const open=$('#customForm').prop('hidden');
+  $('#customForm').prop('hidden',!open);
+  $('#customOpen').attr('aria-expanded',open);
+  if(!open)return;
+  if(!$('#customList').children().length)$('#customList').html(unlisted.map(s=>'<option value="'+esc(s)+'">').join(''));
+  $('#customInput').trigger('focus');
+}
+
+// ---- Selected table ----
 
 // Bulk actions — operate on checked rows in the Selected table
-function selCheckAll(){$('#selBody input[type=checkbox]').prop('checked',true)}
-function selCheckNone(){$('#selBody input[type=checkbox]').prop('checked',false)}
-function selCheckInvert(){$('#selBody input[type=checkbox]').each(function(){$(this).prop('checked',!$(this).prop('checked'))})}
+const rowChecks=()=>$('#selBody .c-chk input');
+function selCheckAll(){rowChecks().prop('checked',true);syncBulk()}
+function selCheckNone(){rowChecks().prop('checked',false);syncBulk()}
+function selCheckInvert(){rowChecks().each(function(){this.checked=!this.checked});syncBulk()}
 function selRemoveChecked(){
-  $('#selBody input[type=checkbox]:checked').each(function(){
-    selected.delete($(this).closest('tr').data('name'));
-  });
-  render();gen();
+  captureCheckedRows().forEach(id=>selected.delete(id));
+  selectionChanged();
 }
+function syncBulk(){$('#rmChecked').prop('disabled',!rowChecks().is(':checked'))}
 
 function captureCheckedRows(){
-  if(!$('#selBody').children().length)return null;
-  const checked=new Set();
-  $('#selBody tr').each(function(){
-    if($(this).find('input[type=checkbox]').prop('checked'))checked.add($(this).data('name'));
-  });
-  return checked;
+  return new Set(rowChecks().filter(':checked').map(function(){return $(this).closest('tr').attr('data-id')}).get());
 }
 
 function dragPlacement($row, clientY){
@@ -423,22 +676,22 @@ function resolveDropSlot($row, clientY){
   const pos=dragPlacement($row,clientY);
   if(pos==='before'){
     return {
-      beforeName:$row.data('name'),
-      markerName:$row.data('name'),
+      beforeId:$row.attr('data-id'),
+      markerId:$row.attr('data-id'),
       markerPos:'before'
     };
   }
   const $next=$row.next('tr');
   if($next.length){
     return {
-      beforeName:$next.data('name'),
-      markerName:$next.data('name'),
+      beforeId:$next.attr('data-id'),
+      markerId:$next.attr('data-id'),
       markerPos:'before'
     };
   }
   return {
-    beforeName:null,
-    markerName:$row.data('name'),
+    beforeId:null,
+    markerId:$row.attr('data-id'),
     markerPos:'after'
   };
 }
@@ -448,31 +701,31 @@ function clearDropMarker(){
 }
 
 function clearDragState(){
-  dragName=null;
-  dropBeforeName=null;
-  dropMarkerName=null;
+  dragId=null;
+  dropBeforeId=null;
+  dropMarkerId=null;
   dropMarkerPos=null;
   $('#selBody tr').removeClass('dragging');
   clearDropMarker();
 }
 
-function markDropTarget(name, pos){
+const rowOf=id=>$('#selBody tr').filter(function(){return this.dataset.id===id});
+
+function markDropTarget(id, pos){
   clearDropMarker();
-  if(!name||!pos)return;
-  const $row=$('#selBody tr').filter(function(){return $(this).data('name')===name});
-  if(!$row.length)return;
-  $row.addClass(pos==='after'?'drop-after':'drop-before');
+  if(!id||!pos)return;
+  rowOf(id).addClass(pos==='after'?'drop-after':'drop-before');
 }
 
-function moveSelected(dragged, beforeName){
+function moveSelected(dragged, beforeId){
   if(!selected.has(dragged))return false;
   const entries=Array.from(selected.entries());
-  const from=entries.findIndex(([name])=>name===dragged);
+  const from=entries.findIndex(([id])=>id===dragged);
   if(from<0)return false;
   const [entry]=entries.splice(from,1);
   let insertAt=entries.length;
-  if(beforeName!==null){
-    insertAt=entries.findIndex(([name])=>name===beforeName);
+  if(beforeId!==null){
+    insertAt=entries.findIndex(([id])=>id===beforeId);
     if(insertAt<0)return false;
   }
   entries.splice(insertAt,0,entry);
@@ -480,64 +733,92 @@ function moveSelected(dragged, beforeName){
   return true;
 }
 
-// Selected table
-function renderSel(checkedRows){
-  if(checkedRows===undefined)checkedRows=captureCheckedRows();
+// Arrow keys on a drag handle move its row by one
+function nudge(id,step){
+  const ids=[...selected.keys()],at=ids.indexOf(id)+step;
+  if(at<0||at>=ids.length)return;
+  moveSelected(id,step<0?ids[at]:ids[at+1]??null);
+  renderSel();gen();
+}
+
+function renderSel(){
+  const checkedRows=captureCheckedRows();
+  // Rebuilding the rows drops the focus, so remember which control had it
+  const active=document.activeElement,focusRow=$(active).closest('#selBody tr').attr('data-id'),focusKey=active?.dataset?.key;
   const $p=$('#selPanel'),$b=$('#selBody').empty();
-  if(!selected.size){$p.hide();return}
+  const rules=emitted(),n=selected.size;
+  $('#selCount').text(n);
+  $('#limitNote').prop('hidden',rules.length<=MAX_SOURCES)
+    .text('Max '+MAX_SOURCES+' rule sources per request (currently '+rules.length+').');
+  updateNote();
+  if(!n){$p.hide();return}
   $p.show();
-  const fam=$('#sourceFamily').val();
-  selected.forEach((v,name)=>{
-    const src=v.preset||fam+':'+name;
-    const $tr=$('<tr>',{'data-name':name});
+  selected.forEach((v,id)=>{
+    const r=ruleOf(id);
+    const $tr=$('<tr>',{'data-id':id});
     $tr.on('dragover',function(e){
-      if(!dragName||dragName===name)return;
+      if(!dragId||dragId===id)return;
       e.preventDefault();
       const slot=resolveDropSlot($tr,e.originalEvent.clientY);
-      dropBeforeName=slot.beforeName;
-      dropMarkerName=slot.markerName;
+      dropBeforeId=slot.beforeId;
+      dropMarkerId=slot.markerId;
       dropMarkerPos=slot.markerPos;
-      markDropTarget(dropMarkerName,dropMarkerPos);
+      markDropTarget(dropMarkerId,dropMarkerPos);
       if(e.originalEvent.dataTransfer)e.originalEvent.dataTransfer.dropEffect='move';
     }).on('drop',function(e){
-      if(!dragName||dragName===name)return;
+      if(!dragId||dragId===id)return;
       e.preventDefault();
       const slot=resolveDropSlot($tr,e.originalEvent.clientY);
-      const preservedChecks=captureCheckedRows();
-      const moved=moveSelected(dragName,slot.beforeName);
+      const moved=moveSelected(dragId,slot.beforeId);
       clearDragState();
       if(moved){
-        renderSel(preservedChecks);
+        renderSel();
         gen();
       }
     });
-    const $handle=$('<span>',{class:'drag-handle',draggable:true,title:'Drag to reorder','aria-label':'Drag to reorder'})
+    const $handle=$('<span>',{class:'drag-handle',draggable:true,role:'button',tabindex:0,title:'Drag or use Arrow Up/Down to reorder','aria-label':'Move '+r.name+' with the arrow keys','data-key':'move'})
       .on('dragstart',function(e){
-        dragName=name;
-        dropBeforeName=null;
-        dropMarkerName=null;
+        dragId=id;
+        dropBeforeId=null;
+        dropMarkerId=null;
         dropMarkerPos=null;
         if(e.originalEvent.dataTransfer){
           e.originalEvent.dataTransfer.effectAllowed='move';
-          e.originalEvent.dataTransfer.setData('text/plain',name);
+          e.originalEvent.dataTransfer.setData('text/plain',r.name);
         }
         requestAnimationFrame(()=>{$tr.addClass('dragging')});
       })
-      .on('dragend',clearDragState);
-    $tr.append($('<td>',{class:'drag-cell'}).append($handle));
-    $tr.append($('<td>').append($('<input>',{
+      .on('dragend',clearDragState)
+      .on('keydown',e=>{
+        const step={ArrowUp:-1,ArrowDown:1}[e.key];
+        if(step){e.preventDefault();nudge(id,step)}
+      });
+    $tr.append($('<td>',{class:'c-drag drag-cell'}).append($handle));
+    $tr.append($('<td>',{class:'c-chk'}).append($('<input>',{
       type:'checkbox',
-      checked:checkedRows?checkedRows.has(name):true,
-      title:'Check to include in bulk actions'
-    })));
-    $tr.append($('<td>',{class:'sn'}).text(name));
-    $tr.append($('<td>',{class:'ss2',title:'Resolved source: '+src}).text(src));
-    const $sel=$('<select>',{title:'Policy for this rule set'}).html('<option>Proxy</option><option>DIRECT</option><option>REJECT</option>'+(tsList.length?'<option>Tailscale</option>':'')).val(v.policy)
-      .on('change',function(){v.policy=$(this).val();render();gen()});
-    $tr.append($('<td>').append($sel));
-    $tr.append($('<td>').append($('<button>',{class:'srm',title:'Remove from selection'}).text('\u2715').on('click',()=>{selected.delete(name);render();gen()})));
+      checked:checkedRows.has(id),
+      title:'Select for bulk actions',
+      'aria-label':'Check '+r.name+' for bulk actions',
+      'data-key':'check'
+    }).on('change',syncBulk)));
+    $tr.append($('<td>',{class:'sn',title:r.category}).text(r.name));
+    PARTS.forEach(part=>{
+      const src=r.src[part],$td=$('<td>',{class:'c-'+part+(src?'':' na')}).appendTo($tr);
+      if(!src)return;
+      const dual=isDual(r);
+      $td.append($(dual?'<label>':'<div>',{class:'src'+(v[part]?'':' off')}).append(
+        dual?$('<input>',{type:'checkbox',checked:v[part],'data-key':part,'aria-label':r.name+' '+PART_NAMES[part]}).on('change',function(){setPart(id,part,this.checked)}):'',
+        $('<span>',{class:'mono'}).text(src)));
+    });
+    const $sel=$('<select>',{title:'Policy for this rule set','aria-label':'Policy for '+r.name,'data-key':'policy'})
+      .append([...new Set([...POLICIES,...(tsList.length?['Tailscale']:[]),v.policy])].map(p=>$('<option>').text(p))).val(v.policy)
+      .on('change',function(){v.policy=$(this).val();selectionChanged()});
+    $tr.append($('<td>',{class:'c-pol'}).append($sel));
+    $tr.append($('<td>',{class:'c-rm'}).append($('<button>',{type:'button',class:'srm',title:'Remove from selection','aria-label':'Remove '+r.name}).text('\u2715').on('click',()=>{selected.delete(id);selectionChanged()})));
     $b.append($tr);
   });
+  syncBulk();
+  if(focusRow&&focusKey)rowOf(focusRow).find('[data-key="'+focusKey+'"]').trigger('focus');
 }
 
 // Tailscale outbounds
@@ -559,21 +840,23 @@ function restoreTs(saved){
   syncTsPolicy();
 }
 
+function offerFinal(p){
+  const $f=$('#finalPolicy');
+  if(!$f.find('option').is((_,o)=>o.value===p))$f.append($('<option>',{value:p}).text(p));
+}
+
 // Offer the Tailscale policy only while an outbound exists; otherwise move its users back to Proxy
 function syncTsPolicy(){
-  const $f=$('#finalPolicy'),$o=$f.find('option[value="Tailscale"]');
-  if(tsList.length){
-    if(!$o.length)$f.append($('<option>',{value:'Tailscale'}).text('Tailscale'));
-    return;
-  }
+  const $f=$('#finalPolicy');
+  if(tsList.length){offerFinal('Tailscale');return}
   if($f.val()==='Tailscale')$f.val('Proxy');
-  $o.remove();
+  $f.find('option[value="Tailscale"]').remove();
   selected.forEach(v=>{if(v.policy==='Tailscale')v.policy='Proxy'});
 }
 
 // Blank names get the first unused tailscale, tailscale-2, ...
-function tsNames(){
-  const typed=tsList.map(o=>o.name.trim()),used=new Set(typed.filter(Boolean));
+function tsNames(list=tsList){
+  const typed=list.map(o=>o.name.trim()),used=new Set(typed.filter(Boolean));
   return typed.map(n=>{
     if(n)return n;
     let name='tailscale';
@@ -670,12 +953,15 @@ function tsSpec(e){
   return Object.entries(e).map(([k,v])=>k.replace(/_/g,'-')+'='+(Array.isArray(v)?v.join('|'):v)).join(',');
 }
 
-// Family note
+// Rule mode note — only show when non-default
 function updateNote(){
-  const f=$('#sourceFamily').val();
-  if(f==='AdGuard'){$('#familyNote').html('<span class="ft w">AdGuard</span> .txt requires inline mode. Forced to inline.');$('#mode').val('inline')}
-  else if($('#mode').val()==='mrs'){$('#familyNote').html('<span class="ft ok">MRS</span> is used for MetaRules geosite/geoip/asn presets. Classical providers keep their normal YAML/text format.')}
-  else{const ext=f==='Clash'?'.yaml':'.list';$('#familyNote').html('Rules use <span class="ft ok">'+esc(f)+':Name</span> shorthand ('+ext+'). Preset rules keep their own source.')}
+  const mode=$('#mode').val(),$n=$('#modeNote');
+  if(mode==='provider'){$n.prop('hidden',true).empty();return}
+  $n.prop('hidden',false);
+  if(mode==='mrs'){$n.text('Uses precompiled .mrs for geosite, geoip and asn.');return}
+  const large=emitted().filter(e=>e.rule.tooLargeToInline).map(e=>e.source);
+  $n.text('Embeds rule sets into the config.');
+  if(large.length)$n.append(' ',$('<span>',{class:'ft w'}).text(large.join(', ')),' exceeds 3 MB inline limit.');
 }
 
 // Output
@@ -684,18 +970,16 @@ function splitSubs(value){
 }
 
 function opts(){
-  const prefix=$('#sourceFamily').val();
   const subUrl=$('#subUrl').val().trim();
   const mode=$('#mode').val();
-  return{prefix,mode,dnsMode:$('#dnsMode').val(),inline:prefix==='AdGuard'||mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
+  return{mode,dnsMode:$('#dnsMode').val(),inline:mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){
   const o=opts(),p=new URLSearchParams();
   p.set('target','clash');
   if(o.subs.length)p.set('sub',o.subs.join('|'));
-  const parts=[];
-  selected.forEach((v,name)=>{parts.push((v.preset||o.prefix+':'+name)+'>'+v.policy)});
+  const parts=emitted().map(r=>r.source+'>'+r.policy);
   if(parts.length)p.set('rules',parts.join(','));
   if(o.finalPolicy!=='DIRECT')p.set('final',o.finalPolicy);
   if(o.inline)p.set('inline','true');
@@ -709,12 +993,7 @@ function buildSimpleUrl(){
 function buildReqObj(){
   const o=opts(),req={target:'clash'};
   if(o.subs.length)req.subscriptions=o.subs;
-  const rs=[];
-  selected.forEach((v,name)=>{
-    const e={source:v.preset||o.prefix+':'+name,policy:v.policy};
-    if(o.inline)e.inline=true;
-    rs.push(e);
-  });
+  const rs=emitted().map(r=>({source:r.source,policy:r.policy,...(o.inline?{inline:true}:{})}));
   if(rs.length)req.rule_sets=rs;
   if(o.finalPolicy!=='DIRECT')req.final_policy=o.finalPolicy;
   req.clash_options={dns:{enhanced_mode:o.dnsMode}};
@@ -731,7 +1010,7 @@ function shQuote(s){
 function buildCli(){
   const o=opts(),parts=['ssconv convert'];
   o.subs.forEach(s=>parts.push('  --sub '+shQuote(s)));
-  selected.forEach((v,name)=>{parts.push('  --rule '+shQuote((v.preset||o.prefix+':'+name)+'>'+v.policy))});
+  emitted().forEach(r=>{parts.push('  --rule '+shQuote(r.source+'>'+r.policy))});
   if(o.inline)parts.push('  --inline-rules');
   if(o.mrs)parts.push('  --mrs-rules');
   parts.push('  --dns-mode '+shQuote(o.dnsMode));
@@ -752,12 +1031,237 @@ async function encodeQ(req){
   return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 }
 
+// ---- Import ----
+
+const MAX_JSON=512*1024;               // the backend's MAX_DECOMPRESSED_Q_LEN
+const NOT_OURS='Not an ssconv /convert URL. Paste raw subscriptions into Subscription Source(s).';
+const REQUEST_KEYS=['subscriptions','rule_sets','final_policy','clash_options','tailscale_outbounds','tailscale','proxy_groups'];
+const QUERY_KEYS=['sub','rules','final','tailscale','dns','dns_mode','mrs','mrs_rule_providers','inline'];
+// Request fields without a control here, with the backend's defaults (a test in src/http.rs compares them)
+const FIXED_OPTIONS={
+  "proxy_groups":[{"name":"Proxy","type":"select","extra_proxies":["DIRECT"]},{"name":"Auto","type":"url-test","url":"http://www.gstatic.com/generate_204","interval":300}],
+  "clash_options":{"mixed_port":7890,"allow_lan":false,"ipv6":true,"log_level":"info","external_controller":"127.0.0.1:9090","sniffer":null,"tun":null},
+  "dns":{"enable":true,"listen":"127.0.0.1:1053","ipv6":false,"use_hosts":false,"fake_ip_range":"198.18.0.1/16","default_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"proxy_server_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"direct_nameserver":["tls://223.5.5.5:853","tls://1.12.12.12:853"],"nameserver":["https://1.1.1.1/dns-query#Proxy","https://1.0.0.1/dns-query#Proxy","https://8.8.8.8/dns-query#Proxy","https://8.8.4.4/dns-query#Proxy"]}
+};
+const TS_ALIASES={extra_cidrs:'cidrs',subnets:'cidrs',extra_domains:'domains'};
+const tsKey=k=>{k=k.trim().toLowerCase().replace(/-/g,'_');return TS_ALIASES[k]||k};
+
+// The inverse of encodeQ
+async function decodeQ(q){
+  const bytes=Uint8Array.from(atob(q.replace(/\s/g,'').replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const text=new TextDecoder('utf-8',{fatal:true});
+  let json='',size=0;
+  for(;;){
+    const{done,value}=await reader.read();
+    if(done)return json+text.decode();
+    size+=value.length;
+    if(size>MAX_JSON){reader.cancel();throw Error('too large')}
+    json+=text.decode(value,{stream:true});
+  }
+}
+
+// Reads a URL, query string, q token or JSON into {req, base}; throws an Error meant for the user
+async function readImport(text){
+  const s=text.trim().replace(/^["'`<\u201c\u2018]+|["'`>\u201d\u2019]+$/g,'').trim();
+  if(!s)throw Error('Paste a URL, q token, or JSON.');
+  if(s[0]==='{')return{req:parseRequest(s)};
+  const fromQ=async q=>{
+    let json;try{json=await decodeQ(q)}catch{throw Error('Invalid or truncated q token.')}
+    return parseRequest(json);
+  };
+  // The base may have a path of its own, so keep everything before /convert
+  const url=/^([^?#]*)\/(?:convert|encode)\/?\?([^#]*)/i.exec(s),query=url?null:/^\??([\w-]+=[^#]*)/.exec(s);
+  const p=new URLSearchParams(url?url[2]:query?query[1]:'');
+  if(p.has('q'))return{req:await fromQ(p.get('q')),base:url?.[1]};
+  if(QUERY_KEYS.some(k=>p.has(k)))return{req:queryRequest(p),base:url?.[1]};
+  if(/^[\w-]+=*$/.test(s))return{req:await fromQ(s)};
+  throw Error(NOT_OURS);
+}
+
+function parseRequest(json){
+  let o;try{o=JSON.parse(json)}catch{throw Error('Invalid JSON.')}
+  if(!REQUEST_KEYS.some(k=>Object.hasOwn(o??{},k)))throw Error('Not an ssconv request.');
+  for(const k of ['subscriptions','rule_sets','tailscale_outbounds','tailscale','proxy_groups'])
+    if(o[k]!=null&&!Array.isArray(o[k]))throw Error('Invalid request: '+k+' must be a list.');
+  return o;
+}
+
+// Same reading as parse_from_query in the backend
+function queryRequest(p){
+  const list=(k,sep)=>p.getAll(k).join(sep).split(sep).map(s=>s.trim()).filter(Boolean);
+  const on=(...ks)=>ks.some(k=>/^(true|1)$/.test(p.get(k)??''));
+  const cut=(s,at,rest)=>{const i=s.indexOf(at);return i<0?[s,rest]:[s.slice(0,i).trim(),s.slice(i+1).trim()]};
+  return{
+    subscriptions:list('sub','|'),
+    rule_sets:list('rules',',').map(r=>{const [source,policy]=cut(r,'>','Proxy');return{source,policy}}),
+    final_policy:p.get('final'),
+    inline:on('inline'),
+    proxy_groups:p.get('groups')?list('groups',',').map(g=>{const [name,type]=cut(g,':');return{name,type}}):null,
+    clash_options:{mrs_rule_providers:on('mrs','mrs_rule_providers'),mixed_port:p.has('port')?+p.get('port'):null,dns:{enhanced_mode:p.get('dns')??p.get('dns_mode')}},
+    tailscale_outbounds:tsSpecs(p.getAll('tailscale').join('\n'))
+  };
+}
+
+// One outbound per line as key=value,... or JSON, which may span lines; null for one that cannot be read
+function tsSpecs(text){
+  const specs=[];
+  let spec='';
+  for(const line of text.split('\n')){
+    spec=(spec+'\n'+line).trim();
+    if(spec[0]==='{'){try{specs.push(JSON.parse(spec));spec=''}catch{}continue}
+    if(spec){
+      const o={};
+      const valid=spec.split(',').every(item=>{
+        const at=item.indexOf('='),k=tsKey(item.slice(0,at)),v=item.slice(at+1).trim();
+        o[k]=o[k]?o[k]+'|'+v:v; // lists may be repeated
+        return at>=0;
+      });
+      specs.push(valid?o:null);
+    }
+    spec='';
+  }
+  return spec?[...specs,null]:specs;
+}
+
+// An outbound from a request, as the form holds it. Names of fields it cannot hold are added to `lost`.
+function tsCard(o,lost){
+  const t={...TS_DEFAULTS};
+  for(const [key,v] of Object.entries(o)){
+    const k=tsKey(key);
+    if(v==null||v==='')continue;
+    const flag=/^(true|1|yes|on)$/i.test(v)?true:/^(false|0|no|off)$/i.test(v)?false:null;
+    if(TS_LISTS.includes(k))t[k]=[t[k],...(Array.isArray(v)?v:String(v).split('|'))].filter(Boolean).join(', ');
+    else if(k==='include_in_proxy_group'&&flag!==null)t[k]=String(flag);
+    else if(typeof TS_DEFAULTS[k]==='boolean'&&flag!==null)t[k]=flag;
+    else if(TS_OPTIONS[k]?TS_OPTIONS[k].some(([x])=>x===v):typeof TS_DEFAULTS[k]==='string'&&typeof v==='string')t[k]=v;
+    // the key itself may be a misplaced secret, so only known ones are shown
+    else lost.add(['interface_name','routing_mark'].includes(k)||Object.hasOwn(TS_DEFAULTS,k)?k:'unknown Tailscale fields');
+  }
+  return t;
+}
+
+// Table rows that list these sources in the same order again: Site and IP of one service share a
+// row unless their policies or the order of the IP rules differ.
+function rowsFrom(rules){
+  const rows=rules.filter(r=>!isIp(r.id)).map(r=>({...r,site:true,ip:false}));
+  let last=-1,waiting=[];
+  for(const {id,policy} of rules.filter(r=>isIp(r.id))){
+    const own=bySource.get(id)?.rule.id??id,at=rows.findIndex(r=>r.id===own);
+    if(at>last&&rows[at].policy===policy){
+      rows[at].ip=true;
+      rows.splice(at,0,...waiting);
+      last=at+waiting.length;waiting=[];
+    }else waiting.push({id:at<0?own:id,policy,site:false,ip:true});
+  }
+  return[...rows,...waiting].map(({id,site,ip,policy})=>[id,{site,ip,policy}]);
+}
+
+const count=(n,what)=>n+' '+what+(n===1?'':'s');
+
+// Validates upfront, then applies the imported configuration atomically (never mutating state on error).
+function applyRequest(req,base){
+  const notes=[],lost=new Set(),odd=new Set(),bad=[],J=JSON.stringify;
+  const some=list=>list.slice(0,3).join(', ')+(list.length>3?', \u2026':'');
+  const clash=req.clash_options??{},dns=clash.dns??{};
+
+  const rawTs=req.tailscale_outbounds??req.tailscale??[];
+  if(rawTs.length>TS_MAX)throw Error('Too many Tailscale outbounds (max '+TS_MAX+').');
+  const outbounds=rawTs.map((o,i)=>{
+    if(!o||typeof o!=='object'||Array.isArray(o))throw Error('Invalid Tailscale outbound #'+(i+1)+'.');
+    return tsCard(o,lost);
+  });
+
+  const dnsMode=dns.enhanced_mode??'fake-ip';
+  if(!['fake-ip','redir-host'].includes(dnsMode))throw Error('Unsupported DNS mode: '+dnsMode+'.');
+
+  const entries=req.rule_sets??[],seen=new Set(),rawRules=[];
+  let repeated=0;
+  for(const r of entries){
+    const source=String(r?.source??'').trim(),{id}=parseSource(source);
+    // `behavior` only matters for URLs, which are always classical here
+    if(!id||(isUrl(id)&&(r.behavior??'classical')!=='classical'))bad.push(source.slice(0,60)||'(empty)');
+    else if(seen.has(id))repeated++; // the first match wins, so duplicates never applied
+    else{seen.add(id);rawRules.push({id,policy:String(r.policy||'Proxy')})}
+  }
+  if(bad.length){
+    const legacy=bad.some(s=>/^(clash|surge|loon|quantumultx|shadowrocket|adguard)\s*:/i.test(s));
+    throw Error('Unsupported rule'+(bad.length>1?'s':'')+': '+some(bad)+(legacy?' (use geosite: or geoip: instead).':'.'));
+  }
+  if(rawRules.length>MAX_SOURCES)throw Error('Too many rule sources ('+rawRules.length+', max '+MAX_SOURCES+').');
+
+  const group=g=>J([g?.name,g?.type,g?.filter??null,g?.extra_proxies??[],g?.url??null,g?.interval??null,g?.tolerance??null,!!g?.policy_only]);
+  if(req.proxy_groups&&J(req.proxy_groups.map(group))!==J(FIXED_OPTIONS.proxy_groups.map(group)))lost.add('proxy_groups');
+  for(const [have,want] of [[clash,FIXED_OPTIONS.clash_options],[dns,FIXED_OPTIONS.dns]])
+    Object.keys(want).forEach(k=>{if(have[k]!=null&&J(have[k])!==J(want[k]))lost.add((have===dns?'dns.':'')+k)});
+
+  // Leave a name blank if the numbering gives the same one
+  const names=tsNames(outbounds);
+  outbounds.forEach(o=>{if(/^tailscale(-\d+)?$/.test(o.name))o.name=''});
+  if(J(tsNames(outbounds))!==J(names))outbounds.forEach((o,i)=>{o.name=names[i]});
+
+  const policies=[...POLICIES,...RARE_POLICIES,...(outbounds.length?['Tailscale']:[])];
+  const policyOf=p=>{
+    const known=policies.find(k=>k.toLowerCase()===p.toLowerCase());
+    if(!known)odd.add(p);
+    return known??'Proxy';
+  };
+
+  const list=rawRules.map(r=>({id:r.id,policy:policyOf(r.policy)}));
+  const inline=entries.filter(r=>r?.inline===true).length;
+  const mode=req.inline||(inline&&inline===entries.length)?'inline':clash.mrs_rule_providers===true?'mrs':'provider';
+  if(inline&&mode!=='inline')lost.add('per-rule inline');
+  const final=policyOf(String(req.final_policy||'DIRECT'));
+
+  if(repeated)notes.push('Dropped '+count(repeated,'repeated rule')+'.');
+  if(odd.size)notes.push('Unknown policy set to Proxy: '+some([...odd])+'.');
+  const rows=rowsFrom(list),keptRules=!rows.length&&selected.size>0;
+  if(list.some((r,i)=>i&&!isIp(r.id)&&isIp(list[i-1].id)))notes.push('IP rules moved after Site rules.');
+  if(lost.size)notes.push('Not imported: '+[...lost].join(', ')+'.');
+
+  // Outbounds first: the Tailscale policy option only exists while there are some
+  restoreTs(outbounds);
+  if(rows.length)selected=new Map(rows);
+  else syncTsPolicy();
+  offerFinal(final);
+  $('#finalPolicy').val(final);
+  $('#mode').val(mode);
+  $('#dnsMode').val(dnsMode);
+  // `|` separates subscriptions in the field and in the query URL
+  $('#subUrl').val((req.subscriptions??[]).map(u=>String(u).trim().replace(/\|/g,'%7C')).filter(Boolean).join('\n'));
+  if(base)$('#backendUrl').val(base);
+  render();gen();
+  return{notes,keptRules};
+}
+
+async function importConfig(){
+  const $i=$('#importInput'),say=(msg,cls)=>$('#importMsg').prop('hidden',false).attr('class',cls||'').text(msg);
+  try{
+    if(!loaded)throw Error('Rule catalog not loaded.');
+    const {req,base}=await readImport($i.val()),{notes,keptRules}=applyRequest(req,base);
+    const done=[];
+    if(!keptRules)done.push(count(selected.size,'rule'));
+    done.push(count(splitSubs($('#subUrl').val()).length,'subscription'));
+    if(tsList.length)done.push(count(tsList.length,'Tailscale outbound'));
+    say(['Imported '+done.join(', ')+(keptRules?' (kept current rules)':'')+'.',...notes].join(' '),notes.length?'warn':'');
+    $i.val('').attr('aria-invalid',null);
+  }catch(e){say(e.message,'bad');$i.attr('aria-invalid','true').trigger('focus')}
+}
+
+function toggleImport(){
+  const open=$('#importForm').prop('hidden');
+  $('#importForm').prop('hidden',!open);
+  $('#importOpen').attr('aria-expanded',open);
+  $('#importMsg').prop('hidden',true).text('');
+  if(open)$('#importInput').attr('aria-invalid',null).trigger('focus');
+}
+
 let genSeq=0;
 async function gen(){
   const seq=++genSeq;
   persistState();
   const $o=$('#out');
-  if(!opts().subs.length&&!selected.size){$o.html('<p class="empty">Select rule sets and enter subscription sources to generate output.</p>');return}
+  if(!opts().subs.length&&!selected.size){$o.html('<p class="empty">Enter a subscription URL or select rules.</p>');return}
   const simple=buildSimpleUrl(),cli=buildCli();
   let qUrl;try{qUrl=opts().base+'/convert?q='+await encodeQ(buildReqObj())}catch{qUrl='(encoding error)'}
   if(seq!==genSeq)return; // encoding is async: a newer edit must not be overwritten by an older one
@@ -787,8 +1291,20 @@ $(document).on('click','.btn-copy',function(){
 });
 
 function bindEvents(){
-  $('#search').on('input',render);
-  $('#sourceFamily').on('change',()=>{updateNote();renderSel();gen()});
+  $('#search').on('input',()=>{renderList();renderRail()});
+  $('#fDual,#fSel').on('click',function(){
+    const key=this.id==='fDual'?'dual':'selected';
+    filters[key]=!filters[key];
+    $(this).attr('aria-pressed',filters[key]);
+    renderList();renderRail();
+  });
+  $('#catTabs,#ruleList').on('click','[data-cat]',function(){showCat(this.dataset.cat)});
+  $('#ruleList').on('click','.rc',function(){toggle(this.dataset.id)})
+    .on('click','[data-add]',function(){setPart(this.dataset.add,PARTS.find(p=>customRule(this.dataset.add).src[p]),true);renderList()});
+  $('#importOpen').on('click',toggleImport);
+  $('#importForm').on('submit',e=>{e.preventDefault();importConfig()});
+  $('#customOpen').on('click',toggleCustomForm);
+  $('#customForm').on('submit',e=>{e.preventDefault();if(addCustom($('#customInput').val()))$('#customInput').val('').trigger('focus')});
   $('#mode').on('change',()=>{updateNote();gen()});
   $('#dnsMode').on('change',gen);
   $('#subUrl,#finalPolicy,#backendUrl').on('change input',gen);
@@ -802,7 +1318,7 @@ function bindEvents(){
     $card.find('[data-k="name"]').trigger('focus');
   });
 }
-function esc(s){return $('<span>').text(s).html()}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}
 </script>
 </body>
 </html>

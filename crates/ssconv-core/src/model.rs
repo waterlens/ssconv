@@ -1,5 +1,7 @@
+use crate::error::SsconvError;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 // ---------------------------------------------------------------------------
 // Proxy node model
@@ -842,4 +844,698 @@ fn default_sniff() -> BTreeMap<String, SniffProtocolConfig> {
 }
 fn default_skip_domain() -> Vec<String> {
     Vec::new()
+}
+
+// ---------------------------------------------------------------------------
+// Tailscale outbounds
+// ---------------------------------------------------------------------------
+
+/// Names Mihomo registers itself; no outbound or group may take them.
+pub const RESERVED_PROXY_NAMES: &[&str] = &[
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "PASS-RULE",
+    "COMPATIBLE",
+    "GLOBAL",
+];
+
+/// In characters. The name is repeated in every rule and DNS entry, so a long one inflates the output.
+const MAX_TAILSCALE_NAME_CHARS: usize = 64;
+const MAX_TAILSCALE_TAGS: usize = 32;
+const MAX_TAILSCALE_CIDRS: usize = 64;
+const MAX_TAILSCALE_DOMAINS: usize = 64;
+const TAILSCALE_IP_VERSIONS: &[&str] = &["dual", "ipv4", "ipv6", "ipv4-prefer", "ipv6-prefer"];
+const TAILSCALE_CIDR_HINT: &str = "must be <ip>/<prefix>, e.g. 192.168.1.0/24";
+const TAILSCALE_DOMAIN_HINT: &str = "must be a domain suffix, e.g. home.lan";
+
+/// A user-configured Mihomo `type: tailscale` outbound.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TailscaleOutboundConfig {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(alias = "auth-key", skip_serializing_if = "Option::is_none")]
+    pub auth_key: Option<String>,
+    #[serde(alias = "advertise-tags", skip_serializing_if = "Vec::is_empty")]
+    pub advertise_tags: Vec<String>,
+    #[serde(alias = "control-url", skip_serializing_if = "Option::is_none")]
+    pub control_url: Option<String>,
+    /// Relative to Mihomo's home directory
+    #[serde(alias = "state-dir", skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ephemeral: Option<bool>,
+    /// On by default here, unlike in Mihomo
+    pub udp: bool,
+    #[serde(alias = "accept-routes", skip_serializing_if = "Option::is_none")]
+    pub accept_routes: Option<bool>,
+    #[serde(alias = "exit-node", skip_serializing_if = "Option::is_none")]
+    pub exit_node: Option<String>,
+    #[serde(
+        alias = "exit-node-allow-lan-access",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exit_node_allow_lan_access: Option<bool>,
+    #[serde(alias = "dialer-proxy", skip_serializing_if = "Option::is_none")]
+    pub dialer_proxy: Option<String>,
+    #[serde(alias = "interface-name", skip_serializing_if = "Option::is_none")]
+    pub interface_name: Option<String>,
+    #[serde(alias = "routing-mark", skip_serializing_if = "Option::is_none")]
+    pub routing_mark: Option<u32>,
+    #[serde(alias = "ip-version", skip_serializing_if = "Option::is_none")]
+    pub ip_version: Option<String>,
+
+    // The remaining fields steer ssconv and are never emitted to YAML.
+    /// Whether the primary select group offers this outbound; unset means "when it has an exit node"
+    #[serde(
+        alias = "include-in-proxy-group",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub include_in_proxy_group: Option<bool>,
+    /// Extra subnets routed through this outbound
+    #[serde(
+        alias = "extra_cidrs",
+        alias = "extra-cidrs",
+        alias = "subnets",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub cidrs: Vec<String>,
+    /// Extra domain suffixes routed and resolved through this outbound
+    #[serde(
+        alias = "extra_domains",
+        alias = "extra-domains",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub domains: Vec<String>,
+}
+
+impl Default for TailscaleOutboundConfig {
+    fn default() -> Self {
+        Self {
+            name: "tailscale".into(),
+            hostname: None,
+            auth_key: None,
+            advertise_tags: Vec::new(),
+            control_url: None,
+            state_dir: None,
+            ephemeral: None,
+            udp: true,
+            accept_routes: None,
+            exit_node: None,
+            exit_node_allow_lan_access: None,
+            dialer_proxy: None,
+            interface_name: None,
+            routing_mark: None,
+            ip_version: None,
+            include_in_proxy_group: None,
+            cidrs: Vec::new(),
+            domains: Vec::new(),
+        }
+    }
+}
+
+impl TailscaleOutboundConfig {
+    pub fn should_include_in_proxy_group(&self) -> bool {
+        self.include_in_proxy_group.unwrap_or_else(|| {
+            self.exit_node
+                .as_ref()
+                .is_some_and(|node| !node.trim().is_empty())
+        })
+    }
+}
+
+/// Check every outbound, and that they do not clash with each other.
+///
+/// Errors name the outbound and field but never quote a value, which could be a misplaced secret.
+pub fn validate_tailscale_outbounds(
+    outbounds: &[TailscaleOutboundConfig],
+) -> crate::error::Result<()> {
+    let mut names = HashSet::new();
+    let mut state_dirs = HashSet::new();
+    for (index, outbound) in outbounds.iter().enumerate() {
+        let check = || -> Result<(), String> {
+            validate_tailscale_name(&outbound.name)?;
+            if let Some(dir) = &outbound.state_dir {
+                validate_tailscale_state_dir(dir)?;
+            }
+            validate_tailscale_options(outbound)
+        };
+        let mut result = check();
+        if result.is_ok() && !names.insert(outbound.name.as_str()) {
+            result = Err("name is used by more than one tailscale outbound".into());
+        }
+        if result.is_ok()
+            && let Some(dir) = &outbound.state_dir
+            && !state_dirs.insert(tailscale_state_dir_key(dir))
+        {
+            result = Err("state_dir is already used by another tailscale outbound".into());
+        }
+        result.map_err(|reason| {
+            let name = &outbound.name;
+            let label = if name.trim().is_empty() || is_tailscale_name_too_long(name) {
+                format!("#{}", index + 1)
+            } else {
+                format!("'{}'", name.escape_debug())
+            };
+            SsconvError::InvalidRequest(format!("tailscale outbound {label}: {reason}"))
+        })?;
+    }
+    Ok(())
+}
+
+fn is_tailscale_name_too_long(name: &str) -> bool {
+    name.chars().count() > MAX_TAILSCALE_NAME_CHARS
+}
+
+fn validate_tailscale_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("name must not be blank".into());
+    }
+    if is_tailscale_name_too_long(name) {
+        return Err(format!(
+            "name must not be longer than {MAX_TAILSCALE_NAME_CHARS} characters"
+        ));
+    }
+    // Mihomo looks up `tailscale://<name>` by URL host, and rule lines are split on commas.
+    if name
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || r"/\?#@:[]%,|^{}`".contains(c))
+    {
+        return Err(
+            r"name must not contain whitespace, control characters or any of / \ ? # @ : [ ] % , | ^ { } `"
+                .into(),
+        );
+    }
+    if RESERVED_PROXY_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+    {
+        return Err("name is reserved by Mihomo".into());
+    }
+    Ok(())
+}
+
+/// Checked as a string rather than with `std::path`: the config may be used on another OS.
+fn validate_tailscale_state_dir(dir: &str) -> Result<(), String> {
+    let dir = dir.trim();
+    if dir.is_empty() {
+        return Err("state_dir must not be blank".into());
+    }
+    if dir.contains(':') || dir.chars().any(char::is_control) {
+        return Err("state_dir must not contain ':' or control characters".into());
+    }
+    if dir.starts_with(['/', '\\']) || dir.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err("state_dir must be a relative path without '..'".into());
+    }
+    if tailscale_state_dir_key(dir).is_empty() {
+        return Err("state_dir must name a directory".into());
+    }
+    Ok(())
+}
+
+fn validate_tailscale_options(outbound: &TailscaleOutboundConfig) -> Result<(), String> {
+    if let Some(url) = &outbound.control_url {
+        let url = url.trim();
+        let has_host = url
+            .strip_prefix("http://")
+            .or_else(|| url.strip_prefix("https://"))
+            .is_some_and(|rest| !rest.is_empty());
+        if !has_host || url.contains(char::is_whitespace) {
+            return Err("control_url must be an http:// or https:// URL without whitespace".into());
+        }
+    }
+
+    check_tailscale_list_len(
+        "advertise_tags",
+        &outbound.advertise_tags,
+        MAX_TAILSCALE_TAGS,
+    )?;
+    if let Some(index) = outbound
+        .advertise_tags
+        .iter()
+        .position(|tag| !is_valid_tailscale_tag(tag.trim()))
+    {
+        return Err(format!(
+            "advertise_tags entry {} must be 'tag:' followed by a letter, then letters, digits or '-'",
+            index + 1
+        ));
+    }
+    let uses_oauth_secret = outbound
+        .auth_key
+        .as_ref()
+        .is_some_and(|key| key.trim().starts_with("tskey-client-"));
+    if uses_oauth_secret && outbound.advertise_tags.is_empty() {
+        return Err("advertise_tags is required when auth_key is an OAuth client secret".into());
+    }
+
+    if let Some(version) = &outbound.ip_version
+        && !TAILSCALE_IP_VERSIONS.contains(&version.trim())
+    {
+        return Err(format!(
+            "ip_version must be one of {}",
+            TAILSCALE_IP_VERSIONS.join(", ")
+        ));
+    }
+
+    check_tailscale_list_len("cidrs", &outbound.cidrs, MAX_TAILSCALE_CIDRS)?;
+    if let Some(index) = outbound
+        .cidrs
+        .iter()
+        .position(|cidr| parse_tailscale_cidr(cidr).is_err())
+    {
+        return Err(format!("cidrs entry {} {TAILSCALE_CIDR_HINT}", index + 1));
+    }
+
+    check_tailscale_list_len("domains", &outbound.domains, MAX_TAILSCALE_DOMAINS)?;
+    if let Some(index) = outbound
+        .domains
+        .iter()
+        .position(|domain| normalize_tailscale_domain(domain).is_err())
+    {
+        return Err(format!(
+            "domains entry {} {TAILSCALE_DOMAIN_HINT}",
+            index + 1
+        ));
+    }
+    Ok(())
+}
+
+fn check_tailscale_list_len(field: &str, list: &[String], max: usize) -> Result<(), String> {
+    if list.len() > max {
+        return Err(format!("{field} has {} entries, max {max}", list.len()));
+    }
+    Ok(())
+}
+
+/// Same rule as Tailscale's `tailcfg.CheckTag`.
+fn is_valid_tailscale_tag(tag: &str) -> bool {
+    tag.strip_prefix("tag:").is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+/// Turn `+.Home.LAN.` into `home.lan`; fails when it is not a valid domain suffix.
+pub fn normalize_tailscale_domain(raw: &str) -> crate::error::Result<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let domain = ["+.", "*.", "."]
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .unwrap_or(&lower);
+    let domain = domain.strip_suffix('.').unwrap_or(domain);
+    // An empty domain is a single empty label, so the label check covers it.
+    let valid = domain.len() <= 253
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+    if !valid {
+        return Err(SsconvError::InvalidRequest(format!(
+            "tailscale domain {TAILSCALE_DOMAIN_HINT}"
+        )));
+    }
+    Ok(domain.to_string())
+}
+
+/// Parse `<ip>/<prefix>` into its network address and prefix, clearing host bits.
+pub fn parse_tailscale_cidr(raw: &str) -> crate::error::Result<(IpAddr, u8)> {
+    parse_cidr(raw)
+        .ok_or_else(|| SsconvError::InvalidRequest(format!("tailscale CIDR {TAILSCALE_CIDR_HINT}")))
+}
+
+fn parse_cidr(raw: &str) -> Option<(IpAddr, u8)> {
+    let (ip, prefix) = raw.trim().split_once('/')?;
+    // `u8::from_str` would also accept a leading '+'.
+    if !prefix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let prefix: u8 = prefix.parse().ok()?;
+    let network = match ip.parse().ok()? {
+        IpAddr::V4(ip) => {
+            let host_bits = 32u32.checked_sub(prefix.into())?;
+            let mask = u32::MAX.checked_shl(host_bits).unwrap_or(0);
+            IpAddr::V4(Ipv4Addr::from(u32::from(ip) & mask))
+        }
+        IpAddr::V6(ip) => {
+            let host_bits = 128u32.checked_sub(prefix.into())?;
+            let mask = u128::MAX.checked_shl(host_bits).unwrap_or(0);
+            IpAddr::V6(Ipv6Addr::from(u128::from(ip) & mask))
+        }
+    };
+    Some((network, prefix))
+}
+
+/// Comparison key for a state dir: `./TS/a/` and `ts/a` are the same directory.
+pub fn tailscale_state_dir_key(dir: &str) -> String {
+    dir.trim()
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+        // macOS and Windows file systems ignore case.
+        .to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn outbound() -> TailscaleOutboundConfig {
+        TailscaleOutboundConfig::default()
+    }
+
+    fn named(name: &str) -> TailscaleOutboundConfig {
+        TailscaleOutboundConfig {
+            name: name.into(),
+            ..outbound()
+        }
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[track_caller]
+    fn assert_valid(config: TailscaleOutboundConfig) {
+        validate_tailscale_outbounds(&[config]).unwrap();
+    }
+
+    #[track_caller]
+    fn assert_invalid(config: TailscaleOutboundConfig, expected: &str) {
+        let err = validate_tailscale_outbounds(&[config]).unwrap_err();
+        assert!(matches!(err, SsconvError::InvalidRequest(_)), "{err:?}");
+        assert!(err.to_string().contains(expected), "{err}");
+    }
+
+    #[test]
+    fn test_tailscale_serde_defaults_and_skips() {
+        let parsed: TailscaleOutboundConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed, outbound());
+        assert_eq!(parsed.name, "tailscale");
+        assert!(parsed.udp);
+        assert_eq!(
+            serde_json::to_value(outbound()).unwrap(),
+            json!({"name": "tailscale", "udp": true})
+        );
+    }
+
+    #[test]
+    fn test_tailscale_serde_aliases() {
+        let snake = json!({
+            "auth_key": "k", "advertise_tags": ["tag:a"], "control_url": "https://c",
+            "state_dir": "s", "accept_routes": true, "exit_node": "auto:any",
+            "exit_node_allow_lan_access": true, "dialer_proxy": "Proxy", "interface_name": "en0",
+            "routing_mark": 7, "ip_version": "dual", "include_in_proxy_group": false,
+        });
+        for (key, value) in snake.as_object().unwrap() {
+            let from_snake: TailscaleOutboundConfig =
+                serde_json::from_value(json!({ key.as_str(): value })).unwrap();
+            let from_kebab: TailscaleOutboundConfig =
+                serde_json::from_value(json!({ key.replace('_', "-"): value })).unwrap();
+            assert_ne!(from_snake, outbound(), "{key}");
+            assert_eq!(from_snake, from_kebab, "{key}");
+        }
+        for key in ["cidrs", "extra_cidrs", "extra-cidrs", "subnets"] {
+            let parsed: TailscaleOutboundConfig =
+                serde_json::from_value(json!({ key: ["10.0.0.0/8"] })).unwrap();
+            assert_eq!(parsed.cidrs, ["10.0.0.0/8"], "{key}");
+        }
+        for key in ["domains", "extra_domains", "extra-domains"] {
+            let parsed: TailscaleOutboundConfig =
+                serde_json::from_value(json!({ key: ["home.lan"] })).unwrap();
+            assert_eq!(parsed.domains, ["home.lan"], "{key}");
+        }
+    }
+
+    #[test]
+    fn test_should_include_in_proxy_group() {
+        for (include, exit_node, expected) in [
+            (None, None, false),
+            (None, Some("auto:any"), true),
+            (None, Some("  "), false),
+            (Some(true), None, true),
+            (Some(true), Some("auto:any"), true),
+            (Some(false), None, false),
+            (Some(false), Some("auto:any"), false),
+        ] {
+            let config = TailscaleOutboundConfig {
+                include_in_proxy_group: include,
+                exit_node: exit_node.map(Into::into),
+                ..outbound()
+            };
+            assert_eq!(
+                config.should_include_in_proxy_group(),
+                expected,
+                "{include:?} {exit_node:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_tailscale_name() {
+        for name in ["tailscale", "家里", "home-1_a.b", "directx"] {
+            assert_valid(named(name));
+        }
+        for name in ["", "  ", "\u{3000}"] {
+            assert_invalid(named(name), "tailscale outbound #1: name must not be blank");
+        }
+        for c in r"/\?#@:[]%,|^{}`".chars() {
+            assert_invalid(named(&format!("a{c}b")), "name must not contain");
+        }
+        for name in [
+            "a b",
+            " a",
+            "a\u{3000}b",
+            "a\tb",
+            "a\nb",
+            "a\u{7f}b",
+            "a\0b",
+        ] {
+            assert_invalid(named(name), "name must not contain");
+        }
+        for name in RESERVED_PROXY_NAMES {
+            assert_invalid(named(name), "reserved");
+        }
+        assert_invalid(named("pass-rule"), "reserved");
+
+        // Counted in characters, not bytes.
+        for c in ["a", "家"] {
+            assert_valid(named(&c.repeat(64)));
+            let err = validate_tailscale_outbounds(&[named("home"), named(&c.repeat(65))])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("tailscale outbound #2: name must not be longer than 64 characters"),
+                "{err}"
+            );
+            assert!(!err.contains(&c.repeat(3)), "{err}");
+        }
+
+        // Mihomo compares names exactly.
+        validate_tailscale_outbounds(&[named("home"), named("Home")]).unwrap();
+        let err = validate_tailscale_outbounds(&[named("home"), named("home")]).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("'home': name is used by more than one")
+        );
+    }
+
+    #[test]
+    fn test_validate_tailscale_state_dir() {
+        let with_dir = |name: &str, dir: &str| TailscaleOutboundConfig {
+            state_dir: Some(dir.into()),
+            ..named(name)
+        };
+        for dir in ["ts", "./ts/a/", r"ts\a", " ts ", "a..b", "..."] {
+            assert_valid(with_dir("home", dir));
+        }
+        for dir in [
+            "", "  ", "/abs", r"\abs", "C:ts", r"C:\ts", "a\nb", "..", "../a", "a/../b", r"a\..\b",
+            ".", "./", " /abs",
+        ] {
+            assert_invalid(with_dir("home", dir), "'home': state_dir must");
+        }
+
+        validate_tailscale_outbounds(&[with_dir("a", "ts/a"), with_dir("b", "ts/b")]).unwrap();
+        for same in ["ts/a", r"TS\a", ".//ts/./a"] {
+            let err =
+                validate_tailscale_outbounds(&[with_dir("a", "./TS/a/"), with_dir("b", same)])
+                    .unwrap_err();
+            assert!(err.to_string().contains("'b': state_dir is already used"));
+        }
+        // Unset directories are assigned later, so they never clash here.
+        validate_tailscale_outbounds(&[named("a"), named("b")]).unwrap();
+    }
+
+    #[test]
+    fn test_tailscale_state_dir_key() {
+        assert_eq!(tailscale_state_dir_key("./TS/a/"), "ts/a");
+        assert_eq!(tailscale_state_dir_key("ts/a"), "ts/a");
+        assert_eq!(tailscale_state_dir_key(r" ts\\a\. "), "ts/a");
+    }
+
+    #[test]
+    fn test_validate_tailscale_control_url() {
+        let with_url = |url: &str| TailscaleOutboundConfig {
+            control_url: Some(url.into()),
+            ..outbound()
+        };
+        for url in [
+            "https://hs.example.com",
+            "http://10.0.0.1:8080/x",
+            " https://a ",
+        ] {
+            assert_valid(with_url(url));
+        }
+        for url in [
+            "",
+            "https://",
+            "http://",
+            "hs.example.com",
+            "ftp://a",
+            "https://a b",
+        ] {
+            assert_invalid(with_url(url), "control_url");
+        }
+    }
+
+    #[test]
+    fn test_validate_tailscale_tags() {
+        let with_tags = |auth_key: Option<&str>, tags: Vec<String>| TailscaleOutboundConfig {
+            auth_key: auth_key.map(Into::into),
+            advertise_tags: tags,
+            ..outbound()
+        };
+        assert_valid(with_tags(None, strings(&["tag:a", " tag:Web-1 "])));
+        assert_valid(with_tags(None, vec!["tag:a".into(); 32]));
+        assert_invalid(with_tags(None, vec!["tag:a".into(); 33]), "max 32");
+        for tag in [
+            "", "a", "tag:", "tag:1a", "tag:-a", "tag:a_b", "tag:a b", "tag:é", "Tag:a",
+        ] {
+            assert_invalid(
+                with_tags(None, strings(&["tag:ok", tag])),
+                "advertise_tags entry 2",
+            );
+        }
+
+        assert_valid(with_tags(Some("tskey-auth-x"), Vec::new()));
+        assert_valid(with_tags(Some("tskey-client-x"), strings(&["tag:a"])));
+        let err =
+            validate_tailscale_outbounds(&[with_tags(Some(" tskey-client-SECRET"), Vec::new())])
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("advertise_tags is required"), "{err}");
+        assert!(!err.contains("SECRET"), "{err}");
+    }
+
+    #[test]
+    fn test_validate_tailscale_ip_version() {
+        let with_version = |version: &str| TailscaleOutboundConfig {
+            ip_version: Some(version.into()),
+            ..outbound()
+        };
+        for version in TAILSCALE_IP_VERSIONS {
+            assert_valid(with_version(version));
+        }
+        for version in ["", "v4", "IPv4"] {
+            assert_invalid(with_version(version), "ip_version must be one of dual");
+        }
+    }
+
+    #[test]
+    fn test_validate_tailscale_cidrs_and_domains() {
+        let with_cidrs = |cidrs: Vec<String>| TailscaleOutboundConfig {
+            cidrs,
+            ..outbound()
+        };
+        assert_valid(with_cidrs(vec!["10.0.0.0/8".into(); 64]));
+        assert_invalid(with_cidrs(vec!["10.0.0.0/8".into(); 65]), "cidrs has 65");
+        assert_invalid(
+            with_cidrs(strings(&["10.0.0.0/8", "10.0.0.1"])),
+            "cidrs entry 2",
+        );
+
+        let with_domains = |domains: Vec<String>| TailscaleOutboundConfig {
+            domains,
+            ..outbound()
+        };
+        assert_valid(with_domains(vec!["+.home.lan".into(); 64]));
+        assert_invalid(with_domains(vec!["home.lan".into(); 65]), "domains has 65");
+        assert_invalid(
+            with_domains(strings(&["home.lan", "a b"])),
+            "domains entry 2",
+        );
+    }
+
+    #[test]
+    fn test_parse_tailscale_cidr() {
+        for (raw, expected) in [
+            ("192.168.1.5/24", "192.168.1.0/24"),
+            (" 10.1.2.3/32 ", "10.1.2.3/32"),
+            ("10.1.2.3/0", "0.0.0.0/0"),
+            ("fd00:1:2:3::9/48", "fd00:1:2::/48"),
+            ("::1/128", "::1/128"),
+            ("fd00::1/0", "::/0"),
+        ] {
+            let (ip, prefix) = parse_tailscale_cidr(raw).unwrap();
+            assert_eq!(format!("{ip}/{prefix}"), expected);
+        }
+        for raw in [
+            "",
+            "10.0.0.1",
+            "10.0.0.0/",
+            "10.0.0.0/33",
+            "10.0.0.0/+8",
+            "10.0.0.0/-1",
+            "10.0.0.0/8/8",
+            "10.0.0.0/256",
+            "::/129",
+            "10.0.0/8",
+            "home/8",
+            "/8",
+        ] {
+            assert!(parse_tailscale_cidr(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn test_normalize_tailscale_domain() {
+        for (raw, expected) in [
+            ("+.Home.LAN.", "home.lan"),
+            (" *.home.lan ", "home.lan"),
+            (".lan", "lan"),
+            ("tail_1-2.ts.net", "tail_1-2.ts.net"),
+        ] {
+            assert_eq!(normalize_tailscale_domain(raw).unwrap(), expected);
+        }
+        let label = "a".repeat(63);
+        assert!(normalize_tailscale_domain(&label).is_ok());
+        assert!(normalize_tailscale_domain(&format!("{label}a")).is_err());
+        let longest = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_eq!(longest.len(), 253);
+        assert!(normalize_tailscale_domain(&longest).is_ok());
+        assert!(normalize_tailscale_domain(&format!("{longest}a")).is_err());
+        for raw in [
+            "",
+            ".",
+            "+.",
+            "+.+.a",
+            "a..b",
+            "a b",
+            "a/b",
+            "a,b",
+            "a:1",
+            "a*.b",
+            "家里.lan",
+            "a..",
+        ] {
+            assert!(normalize_tailscale_domain(raw).is_err(), "{raw}");
+        }
+    }
 }

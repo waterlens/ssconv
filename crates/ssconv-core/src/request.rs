@@ -5,8 +5,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 
 /// Maximum length of the encoded `q` parameter (base64url string): 64 KiB.
@@ -44,6 +45,15 @@ pub struct ConversionRequest {
     /// Clash-specific generation options
     #[serde(default)]
     pub clash_options: ClashOptions,
+
+    /// User-configured Tailscale outbounds, added next to the subscription nodes
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        alias = "tailscale",
+        deserialize_with = "deserialize_tailscale_outbounds"
+    )]
+    pub tailscale_outbounds: Vec<TailscaleOutboundConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -63,7 +73,25 @@ impl Default for ConversionRequest {
             rule_sets: Vec::new(),
             final_policy: default_final_policy(),
             clash_options: ClashOptions::default(),
+            tailscale_outbounds: Vec::new(),
         }
+    }
+}
+
+impl ConversionRequest {
+    /// Check the Tailscale outbounds, including against this request's proxy groups:
+    /// Mihomo keeps proxies and groups in one namespace and refuses a config with duplicates.
+    pub fn validate_tailscale(&self) -> Result<()> {
+        validate_tailscale_outbounds(&self.tailscale_outbounds)?;
+        for outbound in &self.tailscale_outbounds {
+            if self.proxy_groups.iter().any(|g| g.name == outbound.name) {
+                return Err(SsconvError::InvalidRequest(format!(
+                    "tailscale outbound '{}': name is already used by a proxy group",
+                    outbound.name
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -101,10 +129,213 @@ fn default_proxy_groups() -> Vec<ProxyGroupConfig> {
 }
 
 // ---------------------------------------------------------------------------
+// Tailscale outbound specs
+// ---------------------------------------------------------------------------
+
+/// Keys listed when a spec uses an unknown one.
+const TAILSCALE_SPEC_KEYS: &str = "name, hostname, auth-key, advertise-tags, control-url, \
+    state-dir, ephemeral, udp, accept-routes, exit-node, exit-node-allow-lan-access, \
+    dialer-proxy, interface-name, routing-mark, ip-version, include-in-proxy-group, cidrs, domains";
+
+/// serde's own type errors quote the offending value, which may be an auth key, so convert
+/// through `Value` and report only the outbound's position and the field.
+fn deserialize_tailscale_outbounds<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<TailscaleOutboundConfig>, D::Error> {
+    use serde::de::Error;
+
+    let Value::Array(items) = Value::deserialize(deserializer)? else {
+        return Err(D::Error::custom("tailscale_outbounds must be a list"));
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            tailscale_outbound_from_json(item).map_err(|reason| {
+                D::Error::custom(format!("tailscale outbound #{}: {reason}", index + 1))
+            })
+        })
+        .collect()
+}
+
+fn tailscale_outbound_from_json(
+    value: Value,
+) -> std::result::Result<TailscaleOutboundConfig, String> {
+    let Value::Object(fields) = &value else {
+        return Err("must be a JSON object".into());
+    };
+    if let Ok(outbound) = TailscaleOutboundConfig::deserialize(&value) {
+        return Ok(outbound);
+    }
+    // Unknown keys are ignored, so a field that fails on its own has a known, printable name.
+    let bad_field = fields.iter().find(|(key, value)| {
+        let single = serde_json::json!({ key.as_str(): value });
+        TailscaleOutboundConfig::deserialize(single).is_err()
+    });
+    Err(match bad_field {
+        Some((key, _)) => format!("{key} has the wrong type"),
+        None => "a field is set twice under different spellings".into(),
+    })
+}
+
+/// Parse one spec: a JSON object `{...}` or `key=value,key=value`.
+///
+/// An omitted name becomes `tailscale`. Lists in the `key=value` form are separated by `|`.
+pub fn parse_tailscale_spec(spec: &str) -> Result<TailscaleOutboundConfig> {
+    parse_spec(spec)
+        .map(|(outbound, _)| outbound)
+        .map_err(|reason| SsconvError::InvalidRequest(format!("tailscale spec: {reason}")))
+}
+
+/// Parse several specs, number the ones that omitted `name`, and validate the resulting list.
+pub fn parse_tailscale_specs<S: AsRef<str>>(specs: &[S]) -> Result<Vec<TailscaleOutboundConfig>> {
+    let mut parsed = Vec::with_capacity(specs.len());
+    for (index, spec) in specs.iter().enumerate() {
+        parsed.push(parse_spec(spec.as_ref()).map_err(|reason| {
+            SsconvError::InvalidRequest(format!("tailscale spec {}: {reason}", index + 1))
+        })?);
+    }
+
+    // Explicit names win wherever they appear in the list.
+    let explicit: HashSet<String> = parsed
+        .iter()
+        .filter(|(_, has_name)| *has_name)
+        .map(|(outbound, _)| outbound.name.clone())
+        .collect();
+    let mut free_names = std::iter::once("tailscale".to_string())
+        .chain((2..).map(|n: usize| format!("tailscale-{n}")))
+        .filter(|name| !explicit.contains(name));
+
+    let mut outbounds = Vec::with_capacity(parsed.len());
+    for (mut outbound, has_name) in parsed {
+        if !has_name && let Some(name) = free_names.next() {
+            outbound.name = name;
+        }
+        outbounds.push(outbound);
+    }
+    validate_tailscale_outbounds(&outbounds)?;
+    Ok(outbounds)
+}
+
+/// Parse one spec and report whether it gave a name.
+///
+/// Errors never quote the spec: a bare auth key may have been pasted as the whole of it.
+fn parse_spec(spec: &str) -> std::result::Result<(TailscaleOutboundConfig, bool), String> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Err("must not be blank".into());
+    }
+    if spec.starts_with('{') {
+        // Parsing to `Value` can only fail on syntax, and those messages carry no input text.
+        let value: Value = serde_json::from_str(spec).map_err(|e| format!("invalid JSON: {e}"))?;
+        let has_name = value.get("name").is_some();
+        return Ok((tailscale_outbound_from_json(value)?, has_name));
+    }
+
+    let mut outbound = TailscaleOutboundConfig::default();
+    let mut seen = HashSet::new();
+    for (index, item) in spec.split(',').enumerate() {
+        let position = index + 1;
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!(
+                "item {position} is not key=value; values containing commas need the JSON form"
+            ));
+        };
+        let key = key.trim().to_ascii_lowercase().replace('_', "-");
+        let value = value.trim();
+        // An empty value means "not set".
+        let text = (!value.is_empty()).then(|| value.to_string());
+        let flag = || match value.to_ascii_lowercase().as_str() {
+            "" => Ok(None),
+            "true" | "1" | "yes" | "on" => Ok(Some(true)),
+            "false" | "0" | "no" | "off" => Ok(Some(false)),
+            _ => Err(format!("item {position}: {key} must be true or false")),
+        };
+        let list = || {
+            value
+                .split('|')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(String::from)
+        };
+
+        let mut repeatable = false;
+        match key.as_str() {
+            "name" => outbound.name = value.to_string(),
+            "hostname" => outbound.hostname = text,
+            "auth-key" => outbound.auth_key = text,
+            "control-url" => outbound.control_url = text,
+            "state-dir" => outbound.state_dir = text,
+            "ephemeral" => outbound.ephemeral = flag()?,
+            "udp" => outbound.udp = flag()?.unwrap_or(outbound.udp),
+            "accept-routes" => outbound.accept_routes = flag()?,
+            "exit-node" => outbound.exit_node = text,
+            "exit-node-allow-lan-access" => outbound.exit_node_allow_lan_access = flag()?,
+            "dialer-proxy" => outbound.dialer_proxy = text,
+            "interface-name" => outbound.interface_name = text,
+            "routing-mark" => {
+                outbound.routing_mark = text
+                    .map(|mark| mark.parse())
+                    .transpose()
+                    .map_err(|_| format!("item {position}: {key} must be a 32-bit integer"))?;
+            }
+            "ip-version" => outbound.ip_version = text,
+            "include-in-proxy-group" => outbound.include_in_proxy_group = flag()?,
+            "advertise-tags" => {
+                outbound.advertise_tags.extend(list());
+                repeatable = true;
+            }
+            "cidrs" | "extra-cidrs" | "subnets" => {
+                outbound.cidrs.extend(list());
+                repeatable = true;
+            }
+            "domains" | "extra-domains" => {
+                outbound.domains.extend(list());
+                repeatable = true;
+            }
+            _ => {
+                return Err(format!(
+                    "item {position} has an unknown key; supported keys: {TAILSCALE_SPEC_KEYS}"
+                ));
+            }
+        }
+        if !repeatable && !seen.insert(key.clone()) {
+            return Err(format!("item {position} repeats {key}"));
+        }
+    }
+    let has_name = seen.contains("name");
+    Ok((outbound, has_name))
+}
+
+/// Split a `tailscale` query value into specs: one per line, except that a JSON object may
+/// span several lines.
+fn split_tailscale_specs(value: &str) -> Vec<&str> {
+    let mut specs = Vec::new();
+    let mut rest = value.trim_start();
+    while !rest.is_empty() {
+        let end = if rest.starts_with('{') {
+            let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+            match stream.next() {
+                Some(Ok(_)) => stream.byte_offset(),
+                // Broken JSON has no known end; parsing the spec will report the error.
+                _ => rest.len(),
+            }
+        } else {
+            rest.find('\n').unwrap_or(rest.len())
+        };
+        let (spec, tail) = rest.split_at(end);
+        specs.push(spec);
+        rest = tail.trim_start();
+    }
+    specs
+}
+
+// ---------------------------------------------------------------------------
 // URL encoding / decoding
 //
 // Two modes:
 // 1. Simple: individual query params  (?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy)
+//            `sub`, `rules`, `groups` and `tailscale` may be repeated
 // 2. Full:   compressed JSON blob     (?q=BASE64URL(DEFLATE(JSON)))
 // ---------------------------------------------------------------------------
 
@@ -276,6 +507,12 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
         }
     }
 
+    // Tailscale outbounds, one spec per line. Checked after groups to catch name clashes.
+    if let Some(tailscale) = params.get("tailscale") {
+        req.tailscale_outbounds = parse_tailscale_specs(&split_tailscale_specs(tailscale))?;
+        req.validate_tailscale()?;
+    }
+
     let default_rule_policy = req
         .proxy_groups
         .iter()
@@ -337,7 +574,7 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
     Ok(req)
 }
 
-/// Parse from key-value pairs (supports repeated `sub`, `rules`, and `groups` params).
+/// Parse from key-value pairs (supports repeated `sub`, `rules`, `groups`, and `tailscale` params).
 pub fn parse_from_query_pairs(params: &[(String, String)]) -> Result<ConversionRequest> {
     let mut map: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in params {
@@ -357,6 +594,16 @@ pub fn parse_from_query_pairs(params: &[(String, String)]) -> Result<ConversionR
                     .and_modify(|existing| {
                         if !existing.is_empty() && !v.is_empty() {
                             existing.push(',');
+                        }
+                        existing.push_str(v);
+                    })
+                    .or_insert_with(|| v.clone());
+            }
+            "tailscale" => {
+                map.entry(k.clone())
+                    .and_modify(|existing| {
+                        if !existing.is_empty() && !v.is_empty() {
+                            existing.push('\n');
                         }
                         existing.push_str(v);
                     })
@@ -391,6 +638,7 @@ mod tests {
                 mrs_rule_providers: true,
                 ..Default::default()
             },
+            tailscale_outbounds: Vec::new(),
         };
         let encoded = encode_request(&req).unwrap();
         let decoded = decode_request(&encoded).unwrap();
@@ -498,5 +746,273 @@ mod tests {
         let mut bad_port = BTreeMap::new();
         bad_port.insert("port".into(), "0".into());
         assert!(parse_from_query(&bad_port).is_err());
+    }
+
+    fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn names(outbounds: &[TailscaleOutboundConfig]) -> Vec<&str> {
+        outbounds.iter().map(|o| o.name.as_str()).collect()
+    }
+
+    fn full_outbound() -> TailscaleOutboundConfig {
+        TailscaleOutboundConfig {
+            name: "home".into(),
+            hostname: Some("phone".into()),
+            auth_key: Some("tskey-client-x?ephemeral=false".into()),
+            advertise_tags: vec!["tag:a".into(), "tag:b".into()],
+            control_url: Some("https://hs.example.com".into()),
+            state_dir: Some("ts/home".into()),
+            ephemeral: Some(true),
+            udp: false,
+            accept_routes: Some(true),
+            exit_node: Some("auto:any".into()),
+            exit_node_allow_lan_access: Some(false),
+            dialer_proxy: Some("Proxy".into()),
+            interface_name: Some("en0".into()),
+            routing_mark: Some(4_294_967_295),
+            ip_version: Some("ipv4-prefer".into()),
+            include_in_proxy_group: Some(true),
+            cidrs: vec!["192.168.1.0/24".into(), "fd00::/8".into()],
+            domains: vec!["home.lan".into(), "corp.example".into()],
+        }
+    }
+
+    const FULL_SPEC: &str = "name=home,hostname=phone,auth-key=tskey-client-x?ephemeral=false,\
+        advertise-tags=tag:a|tag:b,control-url=https://hs.example.com,state-dir=ts/home,\
+        ephemeral=yes,udp=off,accept-routes=1,exit-node=auto:any,\
+        exit-node-allow-lan-access=NO,dialer-proxy=Proxy,interface-name=en0,\
+        routing-mark=4294967295,ip-version=ipv4-prefer,include-in-proxy-group=True,\
+        cidrs=192.168.1.0/24|fd00::/8,domains=home.lan|corp.example";
+
+    #[test]
+    fn test_request_without_tailscale_does_not_mention_it() {
+        let json = serde_json::to_string(&ConversionRequest::default()).unwrap();
+        assert!(!json.contains("tailscale"), "{json}");
+        let req: ConversionRequest = serde_json::from_str("{}").unwrap();
+        assert!(req.tailscale_outbounds.is_empty());
+    }
+
+    #[test]
+    fn test_request_json_accepts_both_tailscale_keys() {
+        for key in ["tailscale", "tailscale_outbounds"] {
+            let json = format!(r#"{{"{key}": [{{"name": "home", "auth-key": "k"}}]}}"#);
+            let req: ConversionRequest = serde_json::from_str(&json).unwrap();
+            assert_eq!(req.tailscale_outbounds[0].name, "home");
+            assert_eq!(req.tailscale_outbounds[0].auth_key.as_deref(), Some("k"));
+        }
+    }
+
+    #[test]
+    fn test_request_json_type_errors_name_the_field_but_not_the_value() {
+        for (json, expected) in [
+            (r#"{"tailscale": "SECRET"}"#, "must be a list"),
+            (r#"{"tailscale": ["SECRET"]}"#, "#1: must be a JSON object"),
+            (
+                r#"{"tailscale": [{}, {"udp": "SECRET"}]}"#,
+                "#2: udp has the wrong type",
+            ),
+            (
+                r#"{"tailscale": [{"auth_key": "SECRET", "auth-key": "SECRET"}]}"#,
+                "#1: a field is set twice",
+            ),
+        ] {
+            let err = serde_json::from_str::<ConversionRequest>(json)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "{err}");
+            assert!(!err.contains("SECRET"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_encode_decode_roundtrip_with_tailscale() {
+        let req = ConversionRequest {
+            tailscale_outbounds: vec![full_outbound(), TailscaleOutboundConfig::default()],
+            ..Default::default()
+        };
+        let decoded = decode_request(&encode_request(&req).unwrap()).unwrap();
+        assert_eq!(decoded.tailscale_outbounds, req.tailscale_outbounds);
+    }
+
+    #[test]
+    fn test_validate_tailscale_rejects_group_name() {
+        let mut req = ConversionRequest {
+            tailscale_outbounds: vec![TailscaleOutboundConfig {
+                name: "Auto".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let err = req.validate_tailscale().unwrap_err();
+        assert!(matches!(err, SsconvError::InvalidRequest(_)));
+        assert!(err.to_string().contains("'Auto': name is already used"));
+
+        req.proxy_groups.retain(|g| g.name != "Auto");
+        req.validate_tailscale().unwrap();
+        // It also runs the checks that do not need the groups.
+        req.tailscale_outbounds[0].name = "DIRECT".into();
+        assert!(req.validate_tailscale().is_err());
+    }
+
+    #[test]
+    fn test_parse_tailscale_spec_shorthand_equals_json() {
+        assert_eq!(parse_tailscale_spec(FULL_SPEC).unwrap(), full_outbound());
+        let json = serde_json::to_string_pretty(&full_outbound()).unwrap();
+        assert_eq!(parse_tailscale_spec(&json).unwrap(), full_outbound());
+    }
+
+    #[test]
+    fn test_parse_tailscale_spec_shorthand_details() {
+        let parsed = parse_tailscale_spec(
+            " NAME = home , Auth_Key = a=b , subnets=10.0.0.0/8|, extra_cidrs=fd00::/8,\
+             extra-domains=a.lan,domains= b.lan | c.lan ,hostname=,udp=,routing-mark=",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            TailscaleOutboundConfig {
+                name: "home".into(),
+                auth_key: Some("a=b".into()),
+                cidrs: vec!["10.0.0.0/8".into(), "fd00::/8".into()],
+                domains: vec!["a.lan".into(), "b.lan".into(), "c.lan".into()],
+                ..Default::default()
+            }
+        );
+        assert_eq!(parse_tailscale_spec("udp=1").unwrap().name, "tailscale");
+        assert_eq!(parse_tailscale_spec("{}").unwrap().name, "tailscale");
+
+        // A blank explicit name is kept, and rejected by validation.
+        assert_eq!(parse_tailscale_spec("name=").unwrap().name, "");
+        assert!(parse_tailscale_specs(&["name="]).is_err());
+        assert!(parse_tailscale_specs(&[r#"{"name": ""}"#]).is_err());
+    }
+
+    #[test]
+    fn test_parse_tailscale_spec_errors() {
+        for (spec, expected) in [
+            ("", "blank"),
+            ("  \n", "blank"),
+            ("name=a,,udp=1", "item 2 is not key=value"),
+            ("name=a,cidrs=10.0.0.0/8,fd00::/8", "need the JSON form"),
+            ("name=a,colour=red", "item 2 has an unknown key"),
+            ("name=a,colour=", "supported keys: name, hostname"),
+            ("udp=maybe", "udp must be true or false"),
+            ("routing-mark=-1", "routing-mark must be"),
+            ("auth-key=a,auth_key=b", "item 2 repeats auth-key"),
+            ("udp=,udp=1", "item 2 repeats udp"),
+            (r#"{"name": "#, "invalid JSON"),
+            ("{} x", "invalid JSON"),
+            (r#"{"udp": "x"}"#, "udp has the wrong type"),
+        ] {
+            let err = parse_tailscale_spec(spec).unwrap_err();
+            assert!(matches!(err, SsconvError::InvalidRequest(_)), "{err:?}");
+            assert!(err.to_string().contains(expected), "{spec}: {err}");
+        }
+    }
+
+    #[test]
+    fn test_parse_tailscale_spec_errors_do_not_leak_keys() {
+        for spec in [
+            "tskey-auth-SECRET",
+            "tskey-client-SECRET?ephemeral=false",
+            "name=home,tskey-auth-SECRET",
+            "name=home,tskey-client-SECRET?ephemeral=false&preauthorized=true",
+            "udp=tskey-auth-SECRET",
+            "routing-mark=tskey-auth-SECRET",
+            "auth-key=tskey-auth-SECRET,auth-key=tskey-auth-SECRET",
+            "auth-key=tskey-client-SECRET",
+            r#"{"udp": "tskey-auth-SECRET"}"#,
+            r#"{"auth_key": "tskey-auth-SECRET""#,
+            r#"{"auth_key": tskey-auth-SECRET}"#,
+        ] {
+            let from_list = parse_tailscale_specs(&[spec]).unwrap_err();
+            let from_query = parse_from_query_pairs(&pairs(&[("tailscale", spec)])).unwrap_err();
+            for err in [from_list, from_query] {
+                assert!(!format!("{err} {err:?}").contains("SECRET"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_tailscale_specs_auto_numbering() {
+        for (specs, expected) in [
+            (vec!["udp=1"], vec!["tailscale"]),
+            (
+                vec!["udp=1", "{}", "udp=0"],
+                vec!["tailscale", "tailscale-2", "tailscale-3"],
+            ),
+            (
+                vec!["udp=1", "name=tailscale"],
+                vec!["tailscale-2", "tailscale"],
+            ),
+            (
+                vec!["udp=1", "name=home", "{}", r#"{"name": "tailscale-2"}"#],
+                vec!["tailscale", "home", "tailscale-3", "tailscale-2"],
+            ),
+        ] {
+            assert_eq!(names(&parse_tailscale_specs(&specs).unwrap()), expected);
+        }
+        assert!(parse_tailscale_specs(&["name=a", "name=a"]).is_err());
+        assert!(parse_tailscale_specs::<&str>(&[]).unwrap().is_empty());
+
+        let err = parse_tailscale_specs(&["name=a", "oops"]).unwrap_err();
+        assert!(err.to_string().contains("tailscale spec 2: item 1"));
+    }
+
+    #[test]
+    fn test_parse_query_repeated_tailscale() {
+        let pretty = serde_json::to_string_pretty(&full_outbound()).unwrap();
+        let req = parse_from_query_pairs(&pairs(&[
+            ("tailscale", "hostname=one"),
+            ("tailscale", &pretty),
+            ("tailscale", ""),
+            (
+                "tailscale",
+                "{\n  \"hostname\": \"a}\\nb\"\n}\r\n\nname=work,udp=0",
+            ),
+        ]))
+        .unwrap();
+        let outbounds = &req.tailscale_outbounds;
+        assert_eq!(
+            names(outbounds),
+            ["tailscale", "home", "tailscale-2", "work"]
+        );
+        assert_eq!(outbounds[1], full_outbound());
+        assert_eq!(outbounds[2].hostname.as_deref(), Some("a}\nb"));
+        assert!(!outbounds[3].udp);
+
+        for empty in ["", " \n "] {
+            let req = parse_from_query_pairs(&pairs(&[("tailscale", empty)])).unwrap();
+            assert!(req.tailscale_outbounds.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_parse_query_tailscale_group_clash() {
+        let clash = pairs(&[("tailscale", "name=Main"), ("groups", "Main:select")]);
+        let err = parse_from_query_pairs(&clash).unwrap_err().to_string();
+        assert!(err.contains("already used by a proxy group"), "{err}");
+        assert!(parse_from_query_pairs(&pairs(&[("tailscale", "name=Main")])).is_ok());
+        assert!(parse_from_query_pairs(&pairs(&[("tailscale", "name=Proxy")])).is_err());
+    }
+
+    #[test]
+    fn test_parse_query_q_wins_over_tailscale() {
+        // `q` is decoded without validation; the later stages validate.
+        let req = ConversionRequest {
+            tailscale_outbounds: vec![TailscaleOutboundConfig {
+                name: "DIRECT".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let q = encode_request(&req).unwrap();
+        let parsed = parse_from_query_pairs(&pairs(&[("tailscale", "oops"), ("q", &q)])).unwrap();
+        assert_eq!(names(&parsed.tailscale_outbounds), ["DIRECT"]);
     }
 }

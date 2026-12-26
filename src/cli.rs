@@ -2,7 +2,7 @@ use crate::cache::FileCache;
 use crate::service::ConversionService;
 use clap::{Parser, Subcommand};
 use ssconv_core::model::*;
-use ssconv_core::request::{ConversionRequest, OutputTarget};
+use ssconv_core::request::{ConversionRequest, OutputTarget, parse_tailscale_specs};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,6 +51,13 @@ pub enum Commands {
         /// Examples: "Proxy:select", "Auto:url-test"
         #[arg(short, long)]
         group: Vec<String>,
+
+        /// Tailscale outbound as "key=value,..." or a JSON object (can be specified multiple times)
+        /// Examples:
+        /// "name=home,auth-key=tskey-auth-x,cidrs=192.168.1.0/24|10.0.0.0/8,domains=home.lan",
+        /// '{"name":"home","auth_key":"tskey-auth-x","cidrs":["192.168.1.0/24"]}'
+        #[arg(long = "tailscale", value_name = "SPEC")]
+        tailscale: Vec<String>,
 
         /// Mixed port for Clash config
         #[arg(long, default_value = "7890", value_parser = clap::value_parser!(u16).range(1..))]
@@ -140,12 +147,15 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             inline_rules,
             mrs_rules,
             group,
+            tailscale,
             port,
             dns_mode,
             output,
             cache_dir,
             cache_ttl,
         } => {
+            let tailscale_outbounds = parse_tailscale_specs(&tailscale)?;
+
             let cache_dir = cache_dir.unwrap_or_else(FileCache::default_dir);
             let cache = Arc::new(FileCache::new(
                 cache_dir,
@@ -298,6 +308,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }),
                     ..Default::default()
                 },
+                tailscale_outbounds,
             };
 
             let output_data = service.convert(request).await?;
@@ -363,4 +374,43 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+
+    #[test]
+    fn convert_accepts_repeated_tailscale_specs() {
+        let cli = Cli::try_parse_from([
+            "ssconv",
+            "convert",
+            "--sub",
+            "https://example.com/sub",
+            "--tailscale",
+            "name=home,cidrs=192.168.1.0/24|10.0.0.0/8",
+            "--tailscale",
+            r#"{"name":"work","domains":["corp.example"]}"#,
+        ])
+        .unwrap();
+        let Commands::Convert { tailscale, .. } = cli.command else {
+            panic!("expected the convert command");
+        };
+
+        let outbounds = parse_tailscale_specs(&tailscale).unwrap();
+        assert_eq!(outbounds.len(), 2);
+        assert_eq!(outbounds[0].name, "home");
+        assert_eq!(outbounds[0].cidrs, ["192.168.1.0/24", "10.0.0.0/8"]);
+        assert_eq!(outbounds[1].name, "work");
+        assert_eq!(outbounds[1].domains, ["corp.example"]);
+    }
+
+    #[test]
+    fn convert_still_requires_sub_with_tailscale() {
+        let err = Cli::try_parse_from(["ssconv", "convert", "--tailscale", "name=home"])
+            .err()
+            .expect("--sub must stay required");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
 }

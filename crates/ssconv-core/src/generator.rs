@@ -3,6 +3,8 @@ use crate::model::*;
 use crate::pipeline::PipelineOutput;
 use crate::rule;
 use serde_yaml::{Mapping, Value};
+use std::collections::HashSet;
+use std::net::IpAddr;
 
 const LOCAL_REAL_IP_DNS_RULES: &[&str] = &[
     "DOMAIN,localhost,real-ip",
@@ -14,6 +16,13 @@ const LOCAL_REAL_IP_DNS_RULES: &[&str] = &[
 ];
 
 const STUN_GROUP_NAME: &str = "STUN";
+
+const TAILSCALE_GROUP_NAME: &str = "Tailscale";
+/// Where Mihomo keeps tsnet state when `state-dir` is left out
+const TAILSCALE_DEFAULT_STATE_DIR: &str = "tailscale";
+const TAILSCALE_MAGIC_DNS_SUFFIX: &str = "ts.net";
+/// Address ranges every tailnet uses
+const TAILSCALE_DEFAULT_CIDRS: &[&str] = &["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
 
 const DEFAULT_PRE_ANTI_LEAK_RULES: &[&str] = &[
     "IP-CIDR6,::1/128,DIRECT,no-resolve",
@@ -36,8 +45,11 @@ const DEFAULT_FALLBACK_UDP_REJECT_RULE: &str = "NETWORK,UDP,REJECT-DROP";
 
 /// Generate a complete Clash / Mihomo YAML config from pipeline output.
 pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
+    output.request.validate_tailscale()?;
+
     let mut config = Mapping::new();
     let opts = &output.request.clash_options;
+    let tailscale_outbounds = output.request.tailscale_outbounds.as_slice();
 
     // Basic settings
     config.insert(
@@ -114,6 +126,21 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         config.insert(Value::String("sniffer".into()), Value::Mapping(sniffer_map));
     }
 
+    let mut all_groups = output.request.proxy_groups.clone();
+    let mut seen_group_names: HashSet<String> = all_groups.iter().map(|g| g.name.clone()).collect();
+    if !tailscale_outbounds.is_empty() {
+        // Mihomo keeps proxies and groups in one namespace.
+        seen_group_names.extend(output.nodes.iter().map(|n| n.name.clone()));
+        seen_group_names.extend(tailscale_outbounds.iter().map(|o| o.name.clone()));
+        seen_group_names.extend(RESERVED_PROXY_NAMES.iter().map(|n| (*n).to_string()));
+    }
+
+    // Resolved before the rule sets, so that one such as `Clash:Tailscale` cannot take the name.
+    let tailscale_group =
+        resolve_tailscale_group(tailscale_outbounds, &mut all_groups, &mut seen_group_names);
+    let tailscale_group = tailscale_group.as_deref();
+    add_tailscale_to_main_group(tailscale_outbounds, &mut all_groups, tailscale_group);
+
     // Identify the primary proxy group so DNS nameservers and auto-created
     // service groups never reference a non-existent hardcoded "Proxy" group.
     let has_proxy_group = output
@@ -128,23 +155,18 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
             .request
             .proxy_groups
             .iter()
-            .find(|g| !g.policy_only)
+            .find(|g| !g.policy_only && Some(g.name.as_str()) != tailscale_group)
             .map(|g| g.name.as_str())
     };
 
     // Pre-resolve rule sets, disambiguating provider names and per-service group
     // names upfront so DNS fake-ip-filter, proxy-groups, rule-providers, and
     // rules always agree on exact identifiers.
-    let existing_group_names: std::collections::HashSet<String> = output
-        .request
-        .proxy_groups
-        .iter()
-        .map(|g| g.name.clone())
-        .collect();
-    let mut all_groups = output.request.proxy_groups.clone();
-    let mut seen_group_names: std::collections::HashSet<String> = existing_group_names.clone();
-    let mut used_provider_names: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    let existing_group_names: HashSet<String> = all_groups.iter().map(|g| g.name.clone()).collect();
+    // The group the built-in STUN rules point to: the user's own, else the first
+    // one a rule set (e.g. Clash:STUN) creates, else a default one added below.
+    let mut stun_group: Option<String> = existing_group_names.get(STUN_GROUP_NAME).cloned();
+    let mut used_provider_names: HashSet<String> = HashSet::new();
     let mut resolved_rules: Vec<ResolvedRuleEntry> =
         Vec::with_capacity(output.request.rule_sets.len());
 
@@ -162,6 +184,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         {
             base_group
         } else {
+            let is_stun_group = stun_group.is_none() && base_group == STUN_GROUP_NAME;
             let group_name = unique_name(base_group, &mut seen_group_names);
             let mut extras = vec![rs.policy.clone()];
             if let Some(primary) = primary_proxy_group
@@ -174,8 +197,11 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
                     extras.push((*opt).to_string());
                 }
             }
-            if group_name == STUN_GROUP_NAME && !extras.iter().any(|e| e == "REJECT-DROP") {
-                extras.push("REJECT-DROP".to_string());
+            if is_stun_group {
+                if !extras.iter().any(|e| e == "REJECT-DROP") {
+                    extras.push("REJECT-DROP".to_string());
+                }
+                stun_group = Some(group_name.clone());
             }
             all_groups.push(ProxyGroupConfig {
                 name: group_name.clone(),
@@ -204,7 +230,8 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
 
     // Ensure the built-in STUN policy group exists unless the user already
     // supplied one via proxy_groups or a rule set (e.g. Clash:STUN).
-    if seen_group_names.insert(STUN_GROUP_NAME.to_string()) {
+    let stun_group = stun_group.unwrap_or_else(|| {
+        let name = unique_name(STUN_GROUP_NAME.to_string(), &mut seen_group_names);
         let mut extras = Vec::new();
         if let Some(primary) = primary_proxy_group {
             extras.push(primary.to_string());
@@ -212,7 +239,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         extras.push("REJECT-DROP".to_string());
         extras.push("DIRECT".to_string());
         all_groups.push(ProxyGroupConfig {
-            name: STUN_GROUP_NAME.to_string(),
+            name: name.clone(),
             group_type: ProxyGroupType::Select,
             filter: None,
             extra_proxies: extras,
@@ -221,7 +248,8 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
             tolerance: None,
             policy_only: true,
         });
-    }
+        name
+    });
 
     // DNS (always emitted with defaults)
     {
@@ -247,13 +275,22 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         );
         insert_string_seq(&mut dns_map, "direct-nameserver", &dns.direct_nameserver);
         insert_string_seq(&mut dns_map, "nameserver", &dns.nameserver);
+        if !tailscale_outbounds.is_empty() {
+            dns_map.insert(
+                Value::String("nameserver-policy".into()),
+                Value::Mapping(tailscale_dns_policy(tailscale_outbounds)?),
+            );
+            // DIRECT looks host names up again through `direct-nameserver`. Without this, tailnet names
+            // fail, and leak to public DNS, once the Tailscale group is switched to DIRECT.
+            insert_bool(&mut dns_map, "direct-nameserver-follow-policy", true);
+        }
 
         if dns.enhanced_mode == DnsMode::FakeIp {
             insert_str_val(&mut dns_map, "fake-ip-range", &dns.fake_ip_range);
             insert_str_val(&mut dns_map, "fake-ip-filter-mode", "rule");
             dns_map.insert(
                 Value::String("fake-ip-filter".into()),
-                Value::Sequence(build_fake_ip_filter(output, &resolved_rules)),
+                Value::Sequence(build_fake_ip_filter(output, &resolved_rules)?),
             );
         }
 
@@ -261,14 +298,21 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     }
 
     // Proxies
-    let proxies: Vec<Value> = output.nodes.iter().map(proxy_to_value).collect();
+    let mut proxies: Vec<Value> = output.nodes.iter().map(proxy_to_value).collect();
+    let state_dirs = tailscale_state_dirs(tailscale_outbounds, &output.nodes);
+    proxies.extend(
+        tailscale_outbounds
+            .iter()
+            .zip(&state_dirs)
+            .map(|(outbound, dir)| tailscale_to_value(outbound, dir.as_deref())),
+    );
     config.insert(Value::String("proxies".into()), Value::Sequence(proxies));
 
-    // Proxy groups
+    // Proxy groups. Tailscale outbounds are left out of `node_names`, so url-test groups never probe them.
     let node_names: Vec<String> = output.nodes.iter().map(|n| n.name.clone()).collect();
     let groups: Vec<Value> = all_groups
         .iter()
-        .map(|g| group_to_value(g, &node_names, &all_groups))
+        .map(|g| group_to_value(g, &node_names, &all_groups, tailscale_group))
         .collect();
     config.insert(
         Value::String("proxy-groups".into()),
@@ -279,8 +323,18 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     let mut rule_providers = Mapping::new();
     let mut rules: Vec<Value> = DEFAULT_PRE_ANTI_LEAK_RULES
         .iter()
-        .map(|r| Value::String((*r).to_string()))
+        .map(|rule| {
+            Value::String(match rule.strip_suffix(",STUN") {
+                Some(condition) => format!("{condition},{stun_group}"),
+                None => (*rule).to_string(),
+            })
+        })
         .collect();
+    if let Some(group) = tailscale_group {
+        // After the loopback rule, but before `::/0` is rejected.
+        let tailscale_rules = tailscale_rules(tailscale_outbounds, group)?;
+        rules.splice(1..1, tailscale_rules.into_iter().map(Value::String));
+    }
 
     // Build a map of inline contents keyed by source (preserving order for duplicates)
     let mut inline_content: std::collections::HashMap<&str, std::collections::VecDeque<&str>> =
@@ -386,7 +440,7 @@ struct ResolvedRuleEntry {
     inline: bool,
 }
 
-fn unique_name(base: String, seen: &mut std::collections::HashSet<String>) -> String {
+fn unique_name(base: String, seen: &mut HashSet<String>) -> String {
     if seen.insert(base.clone()) {
         return base;
     }
@@ -415,11 +469,21 @@ fn is_real_ip_policy(policy: &str) -> bool {
     matches!(policy.to_ascii_uppercase().as_str(), "DIRECT" | "PASS")
 }
 
-fn build_fake_ip_filter(output: &PipelineOutput, resolved: &[ResolvedRuleEntry]) -> Vec<Value> {
+fn build_fake_ip_filter(
+    output: &PipelineOutput,
+    resolved: &[ResolvedRuleEntry],
+) -> Result<Vec<Value>> {
     let mut filters: Vec<Value> = LOCAL_REAL_IP_DNS_RULES
         .iter()
         .map(|rule| Value::String((*rule).to_string()))
         .collect();
+    // MagicDNS answers are only reachable by their real tailnet address.
+    for (domain, _) in tailscale_dns_domains(&output.request.tailscale_outbounds)? {
+        let filter = Value::String(format!("DOMAIN-SUFFIX,{domain},real-ip"));
+        if !filters.contains(&filter) {
+            filters.push(filter);
+        }
+    }
     filters.push(Value::String("DOMAIN-KEYWORD,stun,fake-ip".to_string()));
 
     // DNS rules can inspect domain and classical providers. IP-CIDR providers
@@ -446,7 +510,318 @@ fn build_fake_ip_filter(output: &PipelineOutput, resolved: &[ResolvedRuleEntry])
         "fake-ip"
     };
     filters.push(Value::String(format!("MATCH,{final_action}")));
-    filters
+    Ok(filters)
+}
+
+// ---------------------------------------------------------------------------
+// Tailscale outbounds
+// ---------------------------------------------------------------------------
+
+/// Adopt the user's `Tailscale` select group or create one; returns its name, or None without outbounds.
+fn resolve_tailscale_group(
+    outbounds: &[TailscaleOutboundConfig],
+    groups: &mut Vec<ProxyGroupConfig>,
+    seen_group_names: &mut HashSet<String>,
+) -> Option<String> {
+    if outbounds.is_empty() {
+        return None;
+    }
+    let names = outbounds.iter().map(|o| o.name.clone());
+
+    // Only a select group: the other types would probe the outbounds and pick one by themselves.
+    if let Some(group) = groups
+        .iter_mut()
+        .find(|g| g.name == TAILSCALE_GROUP_NAME && matches!(g.group_type, ProxyGroupType::Select))
+    {
+        for name in names {
+            if !group.extra_proxies.contains(&name) {
+                group.extra_proxies.push(name);
+            }
+        }
+        return Some(group.name.clone());
+    }
+
+    let group_name = unique_name(TAILSCALE_GROUP_NAME.to_string(), seen_group_names);
+    groups.push(ProxyGroupConfig {
+        name: group_name.clone(),
+        group_type: ProxyGroupType::Select,
+        filter: None,
+        extra_proxies: names
+            .chain(["DIRECT".to_string(), "REJECT".to_string()])
+            .collect(),
+        url: None,
+        interval: None,
+        tolerance: None,
+        policy_only: true,
+    });
+    Some(group_name)
+}
+
+/// Offer the outbounds that ask for it (e.g. exit nodes) in the main select group.
+fn add_tailscale_to_main_group(
+    outbounds: &[TailscaleOutboundConfig],
+    groups: &mut [ProxyGroupConfig],
+    tailscale_group: Option<&str>,
+) {
+    let is_select = |g: &ProxyGroupConfig| matches!(g.group_type, ProxyGroupType::Select);
+    let main_group = groups
+        .iter()
+        .position(|g| g.name == "Proxy" && is_select(g))
+        .or_else(|| {
+            groups.iter().position(|g| {
+                is_select(g) && !g.policy_only && Some(g.name.as_str()) != tailscale_group
+            })
+        });
+    let Some(main_group) = main_group else {
+        return;
+    };
+
+    let members = &mut groups[main_group].extra_proxies;
+    for outbound in outbounds {
+        if outbound.should_include_in_proxy_group() && !members.contains(&outbound.name) {
+            let index = members
+                .iter()
+                .position(|m| m == "DIRECT")
+                .unwrap_or(members.len());
+            members.insert(index, outbound.name.clone());
+        }
+    }
+}
+
+/// The `state-dir` to write for each outbound; None leaves Mihomo's default.
+///
+/// Two tsnet instances sharing a directory would corrupt each other's identity.
+fn tailscale_state_dirs(
+    outbounds: &[TailscaleOutboundConfig],
+    nodes: &[ProxyNode],
+) -> Vec<Option<String>> {
+    let mut used: HashSet<String> = nodes
+        .iter()
+        .filter_map(|node| match &node.protocol {
+            ProxyProtocol::Tailscale(config) => Some(
+                config
+                    .value
+                    .get("state-dir")
+                    .and_then(Value::as_str)
+                    .filter(|dir| !dir.trim().is_empty())
+                    .unwrap_or(TAILSCALE_DEFAULT_STATE_DIR),
+            ),
+            _ => None,
+        })
+        .map(tailscale_state_dir_key)
+        .collect();
+
+    let mut dirs: Vec<Option<String>> = outbounds
+        .iter()
+        .map(|o| o.state_dir.as_ref().map(|dir| dir.trim().to_string()))
+        .collect();
+    if outbounds.len() == 1 && !used.contains(TAILSCALE_DEFAULT_STATE_DIR) {
+        return dirs;
+    }
+    used.extend(
+        dirs.iter()
+            .flatten()
+            .map(|dir| tailscale_state_dir_key(dir)),
+    );
+
+    // Go by name, not list position: reordering the outbounds must not swap their identities
+    // when two names produce the same slug.
+    let mut unassigned: Vec<usize> = (0..dirs.len()).filter(|&i| dirs[i].is_none()).collect();
+    unassigned.sort_by_key(|&i| &outbounds[i].name);
+    for i in unassigned {
+        let base = tailscale_state_dir_base(&outbounds[i].name);
+        dirs[i] = Some(unique_name(base, &mut used));
+    }
+    dirs
+}
+
+/// `My.Lab` becomes `tailscale-my-lab`. The result is its own `tailscale_state_dir_key`.
+fn tailscale_state_dir_base(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            slug.push(c);
+        } else if c.is_ascii() {
+            slug.push('-');
+        } else {
+            slug.push_str(&format!("{:x}", c as u32));
+        }
+    }
+    // Only long non-ASCII names get here; file systems allow 255 bytes per name.
+    slug.truncate(200);
+    let slug = match slug.trim_matches('-') {
+        "" => "outbound",
+        slug => slug,
+    };
+    if slug == TAILSCALE_DEFAULT_STATE_DIR || slug.starts_with("tailscale-") {
+        slug.to_string()
+    } else {
+        format!("tailscale-{slug}")
+    }
+}
+
+/// Domain suffixes resolved through a tailnet, each with the outbound that resolves it.
+fn tailscale_dns_domains(
+    outbounds: &[TailscaleOutboundConfig],
+) -> Result<Vec<(String, &TailscaleOutboundConfig)>> {
+    let mut domains: Vec<(String, &TailscaleOutboundConfig)> = Vec::new();
+    for outbound in outbounds {
+        for domain in &outbound.domains {
+            let domain = normalize_tailscale_domain(domain)?;
+            if !domains.iter().any(|(seen, _)| *seen == domain) {
+                domains.push((domain, outbound));
+            }
+        }
+    }
+
+    // MagicDNS comes first, and belongs to the first outbound unless one claims it.
+    let magic_dns = match domains
+        .iter()
+        .position(|(domain, _)| domain == TAILSCALE_MAGIC_DNS_SUFFIX)
+    {
+        Some(index) => Some(domains.remove(index)),
+        None => outbounds
+            .first()
+            .map(|outbound| (TAILSCALE_MAGIC_DNS_SUFFIX.to_string(), outbound)),
+    };
+    Ok(magic_dns.into_iter().chain(domains).collect())
+}
+
+fn tailscale_dns_policy(outbounds: &[TailscaleOutboundConfig]) -> Result<Mapping> {
+    let mut policy = Mapping::new();
+    for (domain, outbound) in tailscale_dns_domains(outbounds)? {
+        insert_str_val(
+            &mut policy,
+            &format!("+.{domain}"),
+            &format!("tailscale://{}", outbound.name),
+        );
+    }
+    Ok(policy)
+}
+
+#[derive(PartialEq)]
+enum TailscaleRoute {
+    Domain(String),
+    Cidr(IpAddr, u8),
+}
+
+impl TailscaleRoute {
+    fn cidr(raw: &str) -> Result<Self> {
+        let (network, prefix) = parse_tailscale_cidr(raw)?;
+        Ok(Self::Cidr(network, prefix))
+    }
+
+    /// Whether everything `other` matches is matched by `self` too.
+    fn contains(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Domain(parent), Self::Domain(child)) => child
+                .strip_suffix(parent.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.')),
+            (Self::Cidr(network, prefix), Self::Cidr(other_network, other_prefix)) => {
+                prefix <= other_prefix
+                    // Widening `other` to our prefix gives our network; this fails across families.
+                    && parse_tailscale_cidr(&format!("{other_network}/{prefix}"))
+                        .is_ok_and(|(widened, _)| widened == *network)
+            }
+            _ => false,
+        }
+    }
+
+    fn to_rule(&self, target: &str) -> String {
+        match self {
+            Self::Domain(domain) => format!("DOMAIN-SUFFIX,{domain},{target}"),
+            Self::Cidr(network @ IpAddr::V4(_), prefix) => {
+                format!("IP-CIDR,{network}/{prefix},{target},no-resolve")
+            }
+            Self::Cidr(network @ IpAddr::V6(_), prefix) => {
+                format!("IP-CIDR6,{network}/{prefix},{target},no-resolve")
+            }
+        }
+    }
+}
+
+/// Rules sending each outbound's own domains and subnets, then the common tailnet ranges, to Tailscale.
+fn tailscale_rules(outbounds: &[TailscaleOutboundConfig], group: &str) -> Result<Vec<String>> {
+    let single = outbounds.len() == 1;
+    let mut candidates: Vec<(TailscaleRoute, &str)> = Vec::new();
+    for outbound in outbounds {
+        // One outbound: go through the group, so switching it to DIRECT at home covers the
+        // subnets too. Several: each tailnet needs its own routes at the same time.
+        let target = if single { group } else { &outbound.name };
+        let domains = outbound
+            .domains
+            .iter()
+            .map(|domain| normalize_tailscale_domain(domain).map(TailscaleRoute::Domain));
+        let cidrs = outbound.cidrs.iter().map(|cidr| TailscaleRoute::cidr(cidr));
+        for route in domains.chain(cidrs) {
+            candidates.push((route?, target));
+        }
+    }
+    candidates.push((
+        TailscaleRoute::Domain(TAILSCALE_MAGIC_DNS_SUFFIX.into()),
+        group,
+    ));
+    for cidr in TAILSCALE_DEFAULT_CIDRS {
+        candidates.push((TailscaleRoute::cidr(cidr)?, group));
+    }
+
+    let mut routes: Vec<(TailscaleRoute, &str)> = Vec::new();
+    for (route, target) in candidates {
+        if routes.iter().any(|(seen, _)| *seen == route) {
+            continue;
+        }
+        // Rules are first match wins but the DNS policy prefers the most specific suffix,
+        // so a narrower route has to come before a wider one of another outbound.
+        let index = routes
+            .iter()
+            .position(|(seen, _)| !single && seen.contains(&route))
+            .unwrap_or(routes.len());
+        routes.insert(index, (route, target));
+    }
+
+    Ok(routes
+        .iter()
+        .map(|(route, target)| route.to_rule(target))
+        .collect())
+}
+
+fn tailscale_to_value(outbound: &TailscaleOutboundConfig, state_dir: Option<&str>) -> Value {
+    let mut map = Mapping::new();
+    insert_str_val(&mut map, "name", &outbound.name);
+    insert_str_val(&mut map, "type", "tailscale");
+    insert_non_blank(&mut map, "hostname", outbound.hostname.as_deref());
+    insert_non_blank(&mut map, "auth-key", outbound.auth_key.as_deref());
+    if !outbound.advertise_tags.is_empty() {
+        let tags: Vec<String> = outbound
+            .advertise_tags
+            .iter()
+            .map(|tag| tag.trim().to_string())
+            .collect();
+        insert_string_seq(&mut map, "advertise-tags", &tags);
+    }
+    insert_non_blank(&mut map, "control-url", outbound.control_url.as_deref());
+    insert_non_blank(&mut map, "state-dir", state_dir);
+    insert_opt_bool(&mut map, "ephemeral", &outbound.ephemeral);
+    // Always written: Mihomo's own default is false.
+    insert_bool(&mut map, "udp", outbound.udp);
+    insert_opt_bool(&mut map, "accept-routes", &outbound.accept_routes);
+    insert_non_blank(&mut map, "exit-node", outbound.exit_node.as_deref());
+    insert_opt_bool(
+        &mut map,
+        "exit-node-allow-lan-access",
+        &outbound.exit_node_allow_lan_access,
+    );
+    insert_non_blank(&mut map, "dialer-proxy", outbound.dialer_proxy.as_deref());
+    insert_non_blank(
+        &mut map,
+        "interface-name",
+        outbound.interface_name.as_deref(),
+    );
+    if let Some(mark) = outbound.routing_mark {
+        insert_number(&mut map, "routing-mark", mark.into());
+    }
+    insert_non_blank(&mut map, "ip-version", outbound.ip_version.as_deref());
+    Value::Mapping(map)
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +850,12 @@ fn insert_string_seq(map: &mut Mapping, key: &str, items: &[String]) {
 
 fn insert_opt_str(map: &mut Mapping, key: &str, val: &Option<String>) {
     if let Some(v) = val {
+        insert_str_val(map, key, v);
+    }
+}
+
+fn insert_non_blank(map: &mut Mapping, key: &str, val: Option<&str>) {
+    if let Some(v) = val.map(str::trim).filter(|v| !v.is_empty()) {
         insert_str_val(map, key, v);
     }
 }
@@ -832,6 +1213,7 @@ fn group_to_value(
     group: &ProxyGroupConfig,
     node_names: &[String],
     all_groups: &[ProxyGroupConfig],
+    tailscale_group: Option<&str>,
 ) -> Value {
     let mut map = Mapping::new();
     insert_str_val(&mut map, "name", &group.name);
@@ -859,9 +1241,18 @@ fn group_to_value(
         }
 
         if matches!(group.group_type, ProxyGroupType::Select) {
+            let is_tailscale_group =
+                |g: &ProxyGroupConfig| Some(g.name.as_str()) == tailscale_group;
             for other in all_groups {
-                // Skip self and policy_only service groups to avoid circular refs
-                if other.name != group.name && !other.policy_only {
+                // An adopted Tailscale group must not list a group whose own entries point back at it.
+                let loops_back =
+                    is_tailscale_group(group) && other.extra_proxies.contains(&group.name);
+                // Skip self, policy_only service groups and the Tailscale group to avoid circular refs
+                if other.name != group.name
+                    && !other.policy_only
+                    && !is_tailscale_group(other)
+                    && !loops_back
+                {
                     proxies.push(other.name.clone());
                 }
             }
@@ -896,4 +1287,296 @@ fn group_to_value(
     }
 
     Value::Mapping(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::ConversionRequest;
+    use serde_json::json;
+
+    fn outbounds(items: serde_json::Value) -> Vec<TailscaleOutboundConfig> {
+        serde_json::from_value(items).unwrap()
+    }
+
+    fn node(name: &str, protocol: &str) -> ProxyNode {
+        let yaml = format!("{{name: {name}, type: {protocol}}}");
+        let config = Box::new(ProxyMappingConfig {
+            value: serde_yaml::from_str(&yaml).unwrap(),
+        });
+        ProxyNode {
+            name: name.into(),
+            protocol: match protocol {
+                "tailscale" => ProxyProtocol::Tailscale(config),
+                _ => ProxyProtocol::Snell(config),
+            },
+        }
+    }
+
+    fn generate(request: serde_json::Value, nodes: Vec<ProxyNode>) -> Value {
+        let request: ConversionRequest = serde_json::from_value(request).unwrap();
+        let yaml = generate_clash(&PipelineOutput {
+            request,
+            nodes,
+            compiled_rules: vec![],
+            rule_set_contents: vec![],
+        })
+        .unwrap();
+        serde_yaml::from_str(&yaml).unwrap()
+    }
+
+    fn strings(value: &Value) -> Vec<&str> {
+        let items = value.as_sequence().unwrap();
+        items.iter().map(|v| v.as_str().unwrap()).collect()
+    }
+
+    fn group_members<'a>(config: &'a Value, name: &str) -> Vec<&'a str> {
+        let groups = config["proxy-groups"].as_sequence().unwrap();
+        let group = groups
+            .iter()
+            .find(|g| g["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("no group {name}"));
+        strings(&group["proxies"])
+    }
+
+    /// (name, state dir) pairs, sorted by name
+    fn state_dirs(items: serde_json::Value, nodes: &[ProxyNode]) -> Vec<(String, Option<String>)> {
+        let outbounds = outbounds(items);
+        let dirs = tailscale_state_dirs(&outbounds, nodes);
+        let mut pairs: Vec<_> = outbounds.into_iter().map(|o| o.name).zip(dirs).collect();
+        pairs.sort();
+        pairs
+    }
+
+    fn dirs_only(items: serde_json::Value, nodes: &[ProxyNode]) -> Vec<Option<String>> {
+        tailscale_state_dirs(&outbounds(items), nodes)
+    }
+
+    fn some(items: &[&str]) -> Vec<Option<String>> {
+        items.iter().map(|s| Some(s.to_string())).collect()
+    }
+
+    #[test]
+    fn test_tailscale_state_dirs_single() {
+        assert_eq!(dirs_only(json!([{"name": "home"}]), &[]), [None]);
+        assert_eq!(
+            dirs_only(json!([{"name": "home", "state_dir": " ts/a "}]), &[]),
+            some(&["ts/a"])
+        );
+    }
+
+    #[test]
+    fn test_tailscale_state_dirs_several() {
+        assert_eq!(
+            dirs_only(
+                json!([{"name": "tailscale"}, {"name": "tailscale-2"}, {"name": "My.Lab"},
+                       {"name": "家里"}, {"name": "公司"}, {"name": "+"}]),
+                &[]
+            ),
+            some(&[
+                "tailscale",
+                "tailscale-2",
+                "tailscale-my-lab",
+                "tailscale-5bb691cc",
+                "tailscale-516c53f8",
+                "tailscale-outbound",
+            ])
+        );
+        // An explicit directory keeps its value wherever it is in the list.
+        assert_eq!(
+            dirs_only(
+                json!([{"name": "home"}, {"name": "x", "state_dir": "./Tailscale-Home/"}]),
+                &[]
+            ),
+            some(&["tailscale-home-2", "./Tailscale-Home/"])
+        );
+    }
+
+    #[test]
+    fn test_tailscale_state_dirs_fit_file_name_limits() {
+        // 64 characters, the longest name allowed
+        let same_start = "家".repeat(63);
+        let dirs = dirs_only(
+            json!([{"name": format!("{same_start}里")}, {"name": format!("{same_start}外")}]),
+            &[],
+        );
+        assert!(dirs.iter().flatten().all(|dir| dir.len() <= 255));
+        assert_ne!(dirs[0], dirs[1]);
+    }
+
+    #[test]
+    fn test_tailscale_state_dirs_survive_reordering() {
+        let forward = json!([{"name": "a.b"}, {"name": "a-b"}, {"name": "a-b-2"}]);
+        let backward = json!([{"name": "a-b-2"}, {"name": "a-b"}, {"name": "a.b"}]);
+        let dirs = state_dirs(forward, &[]);
+        assert_eq!(dirs, state_dirs(backward, &[]));
+        let distinct: HashSet<_> = dirs.iter().map(|(_, dir)| dir).collect();
+        assert_eq!(distinct.len(), 3);
+    }
+
+    #[test]
+    fn test_tailscale_state_dirs_avoid_upstream_nodes() {
+        let mut upstream = node("up", "tailscale");
+        assert_eq!(
+            dirs_only(json!([{"name": "tailscale"}]), &[upstream.clone()]),
+            some(&["tailscale-2"])
+        );
+        assert_eq!(
+            dirs_only(json!([{"name": "home"}]), &[upstream.clone()]),
+            some(&["tailscale-home"])
+        );
+
+        let ProxyProtocol::Tailscale(config) = &mut upstream.protocol else {
+            unreachable!()
+        };
+        insert_str_val(&mut config.value, "state-dir", "elsewhere");
+        assert_eq!(dirs_only(json!([{"name": "home"}]), &[upstream]), [None]);
+    }
+
+    #[test]
+    fn test_tailscale_rules_put_specific_routes_first() {
+        let outbounds = outbounds(json!([
+            {"name": "a", "domains": ["ts.net"], "cidrs": ["10.0.0.0/8", "fd00::/8"]},
+            {"name": "b", "domains": ["x.tail.ts.net", "nots.net"], "cidrs": ["10.1.2.0/24"]},
+            {"name": "c", "domains": ["tail.ts.net", "ts.net"], "cidrs": ["10.1.0.0/16", "10.9.9.9/8"]},
+        ]));
+        assert_eq!(
+            tailscale_rules(&outbounds, "Tailscale").unwrap(),
+            [
+                "DOMAIN-SUFFIX,x.tail.ts.net,b",
+                "DOMAIN-SUFFIX,tail.ts.net,c",
+                "DOMAIN-SUFFIX,ts.net,a",
+                "IP-CIDR,10.1.2.0/24,b,no-resolve",
+                "IP-CIDR,10.1.0.0/16,c,no-resolve",
+                "IP-CIDR,10.0.0.0/8,a,no-resolve",
+                "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
+                "IP-CIDR6,fd00::/8,a,no-resolve",
+                "DOMAIN-SUFFIX,nots.net,b",
+                "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tailscale_single_outbound_rules_prefix() {
+        let config = generate(
+            json!({"tailscale_outbounds": [{
+                "domains": ["+.Home.LAN", "nas.home.lan"],
+                "cidrs": ["192.168.1.5/24", "fd12::1/64"],
+            }]}),
+            vec![node("n1", "snell")],
+        );
+        assert_eq!(
+            strings(&config["rules"])[..10],
+            [
+                "IP-CIDR6,::1/128,DIRECT,no-resolve",
+                "DOMAIN-SUFFIX,home.lan,Tailscale",
+                "DOMAIN-SUFFIX,nas.home.lan,Tailscale",
+                "IP-CIDR,192.168.1.0/24,Tailscale,no-resolve",
+                "IP-CIDR6,fd12::/64,Tailscale,no-resolve",
+                "DOMAIN-SUFFIX,ts.net,Tailscale",
+                "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
+                "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
+                "IP-CIDR6,::/0,REJECT,no-resolve",
+                "DST-PORT,3478,STUN",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tailscale_dns_owner_of_shared_domains() {
+        let outbounds = outbounds(json!([
+            {"name": "a", "domains": ["corp.example"]},
+            {"name": "b", "domains": ["corp.example", "*.TS.net"]},
+        ]));
+        let policy = tailscale_dns_policy(&outbounds).unwrap();
+        let entries: Vec<_> = policy
+            .iter()
+            .map(|(k, v)| (k.as_str().unwrap(), v.as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("+.ts.net", "tailscale://b"),
+                ("+.corp.example", "tailscale://a")
+            ]
+        );
+    }
+
+    #[test]
+    fn test_adopted_tailscale_group_does_not_loop() {
+        let request = |proxy_extras: &[&str]| {
+            json!({
+                "proxy_groups": [
+                    {"name": "Tailscale", "type": "select", "extra_proxies": ["DIRECT"]},
+                    {"name": "Main", "type": "select", "extra_proxies": proxy_extras},
+                ],
+                "tailscale_outbounds": [{"name": "home", "exit_node": "auto:any"}],
+                "rule_sets": [{"source": "Clash:Tailscale", "policy": "Tailscale"}],
+            })
+        };
+
+        let config = generate(request(&["DIRECT"]), vec![node("n1", "snell")]);
+        assert_eq!(
+            group_members(&config, "Tailscale"),
+            ["n1", "Main", "DIRECT", "home"]
+        );
+        assert_eq!(group_members(&config, "Main"), ["n1", "home", "DIRECT"]);
+        // The Tailscale group comes first, but is not the primary group.
+        assert_eq!(
+            group_members(&config, "STUN"),
+            ["Main", "REJECT-DROP", "DIRECT"]
+        );
+        // The rule set uses the adopted group instead of adding a second one.
+        assert_eq!(config["proxy-groups"].as_sequence().unwrap().len(), 3);
+
+        // The user's own entry stays, so the automatic one in the other direction goes.
+        let config = generate(request(&["Tailscale"]), vec![node("n1", "snell")]);
+        assert_eq!(
+            group_members(&config, "Tailscale"),
+            ["n1", "DIRECT", "home"]
+        );
+        assert_eq!(group_members(&config, "Main"), ["n1", "Tailscale", "home"]);
+    }
+
+    #[test]
+    fn test_stun_rules_avoid_node_named_stun() {
+        let stun_target = |config: &Value| {
+            let rules = strings(&config["rules"]);
+            let targets: HashSet<String> = rules
+                .iter()
+                .filter_map(|rule| rule.rsplit_once(','))
+                .filter(|(_, target)| target.starts_with("STUN"))
+                .map(|(_, target)| target.to_string())
+                .collect();
+            assert_eq!(targets.len(), 1, "{targets:?}");
+            targets.into_iter().next().unwrap()
+        };
+        let nodes = vec![node("STUN", "snell")];
+
+        let config = generate(json!({"tailscale_outbounds": [{}]}), nodes.clone());
+        assert_eq!(stun_target(&config), "STUN-2");
+        assert_eq!(
+            group_members(&config, "STUN-2"),
+            ["Proxy", "REJECT-DROP", "DIRECT"]
+        );
+
+        // A rule set's STUN group is used rather than adding another one next to it.
+        let config = generate(
+            json!({
+                "tailscale_outbounds": [{}],
+                "rule_sets": [{"source": "Clash:STUN", "policy": "DIRECT"}],
+            }),
+            nodes.clone(),
+        );
+        assert_eq!(stun_target(&config), "STUN-2");
+        assert_eq!(
+            group_members(&config, "STUN-2"),
+            ["DIRECT", "Proxy", "REJECT", "REJECT-DROP"]
+        );
+
+        // Without outbounds nothing changes, clash or not.
+        let config = generate(json!({}), nodes);
+        assert_eq!(stun_target(&config), "STUN");
+    }
 }

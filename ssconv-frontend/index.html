@@ -31,7 +31,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,san
 h2{font-size:1rem;font-weight:600;margin:0 0 10px}
 .panel{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px;box-shadow:var(--shadow)}
 label{display:block;font-size:.78rem;color:var(--text2);margin-bottom:3px;font-weight:500}
-input[type="text"],input[type="url"],textarea,select{width:100%;padding:7px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.84rem;font-family:inherit;outline:none}
+input[type="text"],input[type="url"],input[type="password"],textarea,select{width:100%;padding:7px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.84rem;font-family:inherit;outline:none}
 textarea{min-height:72px;resize:vertical;line-height:1.4}
 input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 .fr{margin-bottom:10px} .fri{display:flex;gap:10px;margin-bottom:10px} .fri>*{flex:1}
@@ -39,6 +39,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 @media(max-width:700px){.cfg{grid-template-columns:1fr}}
 .btn{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);color:var(--text);font-size:.78rem;cursor:pointer;font-family:inherit;white-space:nowrap;transition:border-color .15s,color .15s}
 .btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn:disabled{opacity:.5;cursor:default;border-color:var(--border);color:var(--text)}
 .btn-sm{padding:3px 8px;font-size:.72rem}
 .btn-copy.copied{border-color:var(--accent2);color:var(--accent2)}
 
@@ -108,6 +109,26 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 .ft.w{background:#f8d7da;color:var(--danger)} [data-theme="dark"] .ft.w{background:#3b1f1f}
 .ft.ok{background:var(--tag-bg);color:var(--accent)}
 
+/* Tailscale outbounds */
+.ts-card{margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:6px}
+.ts-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.ts-title{font-size:.84rem;font-weight:600;min-width:0;overflow-wrap:anywhere}
+.ts-rm{cursor:pointer;color:var(--danger);font-size:.8rem;padding:2px 6px;border:none;background:none;line-height:1}
+.ts-rm:hover{color:var(--text)}
+.ts-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.ts-grid>*{min-width:0}
+@media(max-width:700px){.ts-grid{grid-template-columns:1fr}}
+.ts-key{display:flex;gap:6px} .ts-key input{flex:1;min-width:0}
+.ts-chks{display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:10px}
+.ts-chk{display:flex;align-items:center;gap:6px}
+.ts-chk label{margin:0;cursor:pointer}
+.ts-chk input{width:14px;height:14px;flex-shrink:0;accent-color:var(--accent2);cursor:pointer}
+.ts-card summary{font-size:.78rem;font-weight:500;color:var(--text2);cursor:pointer}
+.ts-card summary:hover{color:var(--accent)}
+.ts-card details[open] summary{margin-bottom:8px}
+.ts-card details .ts-grid{margin-bottom:0}
+@media(min-width:701px){.ts-grid .ts-chk{align-self:end;min-height:32px}} /* level with the input beside it */
+
 .ob{position:relative;margin-bottom:10px}
 .ob pre{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:10px 12px;padding-right:60px;font-size:.74rem;font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow-y:auto;color:var(--text);line-height:1.5}
 .ob .btn-copy{position:absolute;top:6px;right:6px}
@@ -163,6 +184,15 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
       <div id="out"><p class="empty">Select rule sets and enter subscription sources to generate output.</p></div>
     </div>
   </div>
+
+  <div class="panel" id="tsPanel">
+    <div class="sel-hdr">
+      <h2>Tailscale Outbounds</h2>
+      <button class="btn btn-sm" id="tsAdd">+ Add Tailscale</button>
+    </div>
+    <div class="fnote">Phones allow one VPN at a time, so this puts your tailnet inside the same Mihomo config; a subscription is still required. Auth keys are saved in this browser and become part of the generated URLs.</div>
+    <div id="tsList"></div>
+  </div>
 </div>
 
 <script>
@@ -194,6 +224,21 @@ function resolveBackendUrl(){
   return DEFAULT_BACKEND;
 }
 
+// Tailscale outbounds as the form holds them: list fields stay raw text, selects keep their option value.
+const TS_MAX=10;
+const TS_DEFAULTS={
+  name:'',hostname:'',auth_key:'',control_url:'',cidrs:'',domains:'',
+  accept_routes:false,udp:true,ephemeral:false,
+  exit_node:'',exit_node_allow_lan_access:false,include_in_proxy_group:'',
+  dialer_proxy:'',advertise_tags:'',state_dir:'',ip_version:''
+};
+const TS_LISTS=['cidrs','domains','advertise_tags'];
+const TS_OPTIONS={
+  include_in_proxy_group:[['','Auto (when Exit Node set)'],['true','Yes'],['false','No']],
+  ip_version:[['','(default)'],...['dual','ipv4','ipv6','ipv4-prefer','ipv6-prefer'].map(v=>[v,v])]
+};
+let tsList=[], tsSeq=0;
+
 const DEFAULT_SELECTED=[
   'AdvertisingLite','Hijacking',
   'OpenAI','Claude','Gemini',
@@ -220,6 +265,7 @@ function persistState(){
     dnsMode:$('#dnsMode').val(),
     backendUrl:$('#backendUrl').val(),
     subUrl:$('#subUrl').val(),
+    tailscaleOutbounds:tsList,
     selected:Array.from(selected.entries())
   };
   try{localStorage.setItem(STATE_KEY,JSON.stringify(state))}catch{}
@@ -233,7 +279,9 @@ function restoreState(){
     const s=JSON.parse(raw);
     if(typeof s.activeCat==='string')activeCat=s.activeCat;
     if(typeof s.sourceFamily==='string')$('#sourceFamily').val(s.sourceFamily);
-    if(typeof s.finalPolicy==='string')$('#finalPolicy').val(s.finalPolicy);
+    // Outbounds first: the Tailscale policy option only exists while there are some
+    restoreTs(s.tailscaleOutbounds);
+    if(typeof s.finalPolicy==='string')$('#finalPolicy').val(s.finalPolicy==='Tailscale'&&!tsList.length?'Proxy':s.finalPolicy);
     if(typeof s.mode==='string')$('#mode').val(s.mode);
     if(typeof s.dnsMode==='string')$('#dnsMode').val(s.dnsMode);
     if(typeof s.backendUrl==='string')$('#backendUrl').val(s.backendUrl);
@@ -241,6 +289,7 @@ function restoreState(){
     if(Array.isArray(s.selected)){
       const valid=new Set(allRules.map(r=>r.name));
       selected=new Map(s.selected.filter(([name,v])=>valid.has(name)&&v&&typeof v.policy==='string'));
+      syncTsPolicy();
     }
     return true;
   }catch{return false}
@@ -249,7 +298,8 @@ function restoreState(){
 const POLICY_TIPS={
   'Proxy':'Route through proxy server',
   'DIRECT':'Connect directly, bypass proxy',
-  'REJECT':'Block / reject the connection'
+  'REJECT':'Block / reject the connection',
+  'Tailscale':'Route through your Tailscale network'
 };
 const CAT_TIPS={
   'Streaming':'Video, music, and media streaming services',
@@ -482,12 +532,142 @@ function renderSel(checkedRows){
     })));
     $tr.append($('<td>',{class:'sn'}).text(name));
     $tr.append($('<td>',{class:'ss2',title:'Resolved source: '+src}).text(src));
-    const $sel=$('<select>',{title:'Policy for this rule set'}).html('<option>Proxy</option><option>DIRECT</option><option>REJECT</option>').val(v.policy)
+    const $sel=$('<select>',{title:'Policy for this rule set'}).html('<option>Proxy</option><option>DIRECT</option><option>REJECT</option>'+(tsList.length?'<option>Tailscale</option>':'')).val(v.policy)
       .on('change',function(){v.policy=$(this).val();render();gen()});
     $tr.append($('<td>').append($sel));
     $tr.append($('<td>').append($('<button>',{class:'srm',title:'Remove from selection'}).text('\u2715').on('click',()=>{selected.delete(name);render();gen()})));
     $b.append($tr);
   });
+}
+
+// Tailscale outbounds
+function restoreTs(saved){
+  tsList=[];
+  $('#tsList').empty();
+  if(Array.isArray(saved)){
+    saved.filter(o=>o&&typeof o==='object'&&!Array.isArray(o)).slice(0,TS_MAX).forEach(o=>{
+      const t={...TS_DEFAULTS};
+      Object.keys(t).forEach(k=>{
+        if(typeof o[k]!==typeof t[k])return;
+        if(TS_OPTIONS[k]&&!TS_OPTIONS[k].some(([v])=>v===o[k]))return;
+        t[k]=typeof o[k]==='string'?o[k].replace(/[\r\n]+/g,' '):o[k];
+      });
+      addTsCard(t);
+    });
+  }
+  updateTsPanel();
+  syncTsPolicy();
+}
+
+// Offer the Tailscale policy only while an outbound exists; otherwise move its users back to Proxy
+function syncTsPolicy(){
+  const $f=$('#finalPolicy'),$o=$f.find('option[value="Tailscale"]');
+  if(tsList.length){
+    if(!$o.length)$f.append($('<option>',{value:'Tailscale'}).text('Tailscale'));
+    return;
+  }
+  if($f.val()==='Tailscale')$f.val('Proxy');
+  $o.remove();
+  selected.forEach(v=>{if(v.policy==='Tailscale')v.policy='Proxy'});
+}
+
+// Blank names get the first unused tailscale, tailscale-2, ...
+function tsNames(){
+  const typed=tsList.map(o=>o.name.trim()),used=new Set(typed.filter(Boolean));
+  return typed.map(n=>{
+    if(n)return n;
+    let name='tailscale';
+    for(let i=2;used.has(name);i++)name='tailscale-'+i;
+    used.add(name);
+    return name;
+  });
+}
+
+function updateTsPanel(){
+  const names=tsNames();
+  $('#tsList .ts-card').each(function(i){
+    $(this).find('.ts-title').text(names[i]);
+    $(this).find('[data-k="name"]').attr('placeholder',names[i]);
+    $(this).find('.ts-rm').attr('aria-label','Remove '+names[i]);
+  });
+  $('#tsAdd').prop('disabled',tsList.length>=TS_MAX);
+}
+
+// Cards are only ever appended or removed, so typing never loses focus
+function addTsCard(o){
+  const id='ts'+(++tsSeq)+'-';
+  const label=(k,text)=>$('<label>',{for:id+k}).text(text);
+  const bind=($c,k,prop)=>$c.attr({id:id+k,'data-k':k}).prop(prop,o[k]).on('input change',function(){
+    o[k]=this[prop];
+    if(k==='name')updateTsPanel();
+    gen();
+  });
+  const input=(k,ph,type)=>bind($('<input>',{type:type||'text',placeholder:ph,autocomplete:'off',autocapitalize:'none',spellcheck:'false'}),k,'value');
+  const text=(k,l,ph)=>$('<div>').append(label(k,l),input(k,ph));
+  const check=(k,l)=>$('<div>',{class:'ts-chk'}).append(bind($('<input>',{type:'checkbox'}),k,'checked'),label(k,l));
+  const select=(k,l)=>$('<div>').append(label(k,l),
+    bind($('<select>').append(TS_OPTIONS[k].map(([v,t])=>$('<option>',{value:v}).text(t))),k,'value'));
+
+  const $key=input('auth_key','tskey-auth-... (optional)','password');
+  const $show=$('<button>',{type:'button',class:'btn btn-sm','aria-label':'Show auth key'}).text('Show').on('click',()=>{
+    const show=$key.attr('type')==='password';
+    $key.attr('type',show?'text':'password');
+    $show.text(show?'Hide':'Show').attr('aria-label',(show?'Hide':'Show')+' auth key');
+  });
+  const $card=$('<div>',{class:'ts-card'}).append(
+    $('<div>',{class:'ts-hdr'}).append(
+      $('<span>',{class:'ts-title'}),
+      $('<button>',{type:'button',class:'ts-rm',title:'Remove outbound'}).text('\u2715').on('click',()=>{
+        tsList.splice(tsList.indexOf(o),1);
+        $card.remove();
+        tsCountChanged();
+        $('#tsAdd').trigger('focus');
+      })),
+    $('<div>',{class:'ts-grid'}).append(
+      text('name','Name','tailscale'),
+      text('hostname','Hostname','optional, e.g. iphone-mihomo'),
+      $('<div>').append(label('auth_key','Auth Key'),$('<div>',{class:'ts-key'}).append($key,$show)),
+      text('control_url','Control URL','optional, Headscale / custom control URL'),
+      text('cidrs','Extra Subnet CIDRs','optional, e.g. 192.168.1.0/24, 10.0.0.0/8'),
+      text('domains','Extra Domains','optional, e.g. tail1234.ts.net, home.lan')),
+    $('<div>',{class:'ts-chks'}).append(
+      check('accept_routes','Accept Routes'),check('udp','UDP'),check('ephemeral','Ephemeral')),
+    $('<details>').append($('<summary>').text('Advanced Options'),$('<div>',{class:'ts-grid'}).append(
+      text('exit_node','Exit Node','optional, e.g. 100.64.0.1 or auto:any'),
+      check('exit_node_allow_lan_access','Allow LAN Access with Exit Node'),
+      select('include_in_proxy_group','Add to Main Proxy Group'),
+      text('dialer_proxy','Dialer Proxy','optional, e.g. Proxy'),
+      text('advertise_tags','Advertise Tags','optional, e.g. tag:mihomo'),
+      text('state_dir','State Dir','optional, relative path'),
+      select('ip_version','IP Version'))));
+  tsList.push(o);
+  $('#tsList').append($card);
+  return $card;
+}
+
+function tsCountChanged(){updateTsPanel();syncTsPolicy();render();gen()}
+
+// One plain object per outbound: its name plus whatever differs from the defaults
+function tsObjs(){
+  const names=tsNames();
+  return tsList.map((o,i)=>{
+    const e={name:names[i]};
+    Object.keys(TS_DEFAULTS).forEach(k=>{
+      const v=o[k];
+      if(k==='name')return;
+      if(typeof v==='boolean'){if(v!==TS_DEFAULTS[k])e[k]=v}
+      else if(TS_LISTS.includes(k)){const items=v.split(/[,|\s]+/).filter(Boolean);if(items.length)e[k]=items}
+      else if(k==='include_in_proxy_group'){if(v)e[k]=v==='true'}
+      else if(v.trim())e[k]=v.trim();
+    });
+    return e;
+  });
+}
+
+// key=value,... shorthand; JSON when a value contains one of its separators
+function tsSpec(e){
+  if(Object.values(e).flat().some(v=>/[,|]/.test(v)))return JSON.stringify(e);
+  return Object.entries(e).map(([k,v])=>k.replace(/_/g,'-')+'='+(Array.isArray(v)?v.join('|'):v)).join(',');
 }
 
 // Family note
@@ -521,6 +701,7 @@ function buildSimpleUrl(){
   if(o.inline)p.set('inline','true');
   if(o.mrs)p.set('mrs','true');
   p.set('dns',o.dnsMode);
+  tsObjs().forEach(e=>p.append('tailscale',tsSpec(e)));
 
   return o.base+'/convert?'+p.toString();
 }
@@ -538,6 +719,7 @@ function buildReqObj(){
   if(o.finalPolicy!=='DIRECT')req.final_policy=o.finalPolicy;
   req.clash_options={dns:{enhanced_mode:o.dnsMode}};
   if(o.mrs)req.clash_options.mrs_rule_providers=true;
+  if(tsList.length)req.tailscale_outbounds=tsObjs();
 
   return req;
 }
@@ -554,6 +736,7 @@ function buildCli(){
   if(o.mrs)parts.push('  --mrs-rules');
   parts.push('  --dns-mode '+shQuote(o.dnsMode));
   if(o.finalPolicy!=='DIRECT')parts.push('  --final-policy '+shQuote(o.finalPolicy));
+  tsObjs().forEach(e=>parts.push('  --tailscale '+shQuote(tsSpec(e))));
 
   return parts.join(' \\\n');
 }
@@ -569,12 +752,15 @@ async function encodeQ(req){
   return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 }
 
+let genSeq=0;
 async function gen(){
+  const seq=++genSeq;
   persistState();
   const $o=$('#out');
   if(!opts().subs.length&&!selected.size){$o.html('<p class="empty">Select rule sets and enter subscription sources to generate output.</p>');return}
   const simple=buildSimpleUrl(),cli=buildCli();
   let qUrl;try{qUrl=opts().base+'/convert?q='+await encodeQ(buildReqObj())}catch{qUrl='(encoding error)'}
+  if(seq!==genSeq)return; // encoding is async: a newer edit must not be overwritten by an older one
   $o.html(oB('Backend URL (query params)','oU')+oB('Backend URL (encoded q)','oQ')+oB('CLI Command','oC'));
   $('#oU').text(simple);$('#oQ').text(qUrl);$('#oC').text(cli);
 }
@@ -610,6 +796,11 @@ function bindEvents(){
   $('#chkNone').on('click',selCheckNone);
   $('#chkInvert').on('click',selCheckInvert);
   $('#rmChecked').on('click',selRemoveChecked);
+  $('#tsAdd').on('click',()=>{
+    const $card=addTsCard({...TS_DEFAULTS});
+    tsCountChanged();
+    $card.find('[data-k="name"]').trigger('focus');
+  });
 }
 function esc(s){return $('<span>').text(s).html()}
 </script>

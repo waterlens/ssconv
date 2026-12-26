@@ -9,6 +9,7 @@ A lightweight rule-set explorer and request builder for the ssconv backend.
 - Compose conversion requests visually
 - Choose standard provider, low-memory MRS provider, or inline rule mode
 - Choose rule-aware `fake-ip` or compatibility-first `redir-host` DNS
+- Add Tailscale outbounds and use `Tailscale` as a policy
 - Generate:
   - Backend URL with encoded `q` parameter
   - CLI command example
@@ -83,5 +84,30 @@ their normal YAML/text format.
 In `fake-ip` mode, domain/classical rule sets whose requested policy is
 `Proxy` return fake IPs; other rule sets return real IPs. IP-CIDR providers
 remain connection-stage rules because they cannot classify a DNS question.
+
+### Tailscale Outbounds
+
+Each card in the Tailscale panel becomes one entry in `tailscale_outbounds`.
+Only `name` and the values that differ from the defaults are written, and the
+key is left out when there are no outbounds:
+
+```json
+{
+  "tailscale_outbounds": [
+    {
+      "name": "home",
+      "auth_key": "tskey-auth-x",
+      "cidrs": ["192.168.1.0/24", "10.0.0.0/8"],
+      "domains": ["home.lan"],
+      "accept_routes": true
+    }
+  ]
+}
+```
+
+The query-parameter URL and the CLI command carry the same outbounds as
+`tailscale=` parameters and `--tailscale` options. Auth keys are saved in the
+browser's local storage and are part of the generated URLs. See the main
+[README](../README.md#tailscale-outbounds) for all fields.
 
 The `q` parameter encoding is: `BASE64URL(DEFLATE_RAW(JSON))`.

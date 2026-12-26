@@ -40,7 +40,8 @@ pub fn convert(input: PipelineInput) -> Result<String> {
 
 /// Compile step: parse subscriptions and rules into intermediate form.
 pub fn compile(input: PipelineInput) -> Result<PipelineOutput> {
-    // 0. Validate rule-set sources up front
+    // 0. Validate tailscale outbounds and rule-set sources up front
+    input.request.validate_tailscale()?;
     for rs in &input.request.rule_sets {
         rule::validate_rule_source(rs)?;
     }
@@ -64,8 +65,14 @@ pub fn compile(input: PipelineInput) -> Result<PipelineOutput> {
         }));
     }
 
-    // Deduplicate nodes by name (keep first occurrence)
-    let mut seen_names = std::collections::HashSet::new();
+    // Deduplicate nodes by name (keep first occurrence). The user's own tailscale
+    // outbounds win over upstream nodes of the same name.
+    let mut seen_names: std::collections::HashSet<String> = input
+        .request
+        .tailscale_outbounds
+        .iter()
+        .map(|outbound| outbound.name.clone())
+        .collect();
     all_nodes.retain(|n| seen_names.insert(n.name.clone()));
 
     // 2. Compile inline rule-sets (source-family aware so AdGuard uses its dedicated parser)
@@ -135,6 +142,7 @@ payload:
             }],
             final_policy: "Proxy".into(),
             clash_options: ClashOptions::default(),
+            tailscale_outbounds: Vec::new(),
         };
 
         let input = PipelineInput {
@@ -156,5 +164,31 @@ payload:
         assert!(result.contains("Server2"));
         assert!(result.contains("google.com"));
         assert!(result.contains("MATCH,Proxy"));
+    }
+
+    #[test]
+    fn test_tailscale_outbound_replaces_upstream_node_of_same_name() {
+        let compile_nodes = |content: &str| {
+            let request = ConversionRequest {
+                tailscale_outbounds: vec![TailscaleOutboundConfig {
+                    name: "home".into(),
+                    ..Default::default()
+                }],
+                ..serde_json::from_str("{}").unwrap()
+            };
+            let output = compile(PipelineInput {
+                request,
+                subscription_contents: vec![content.into()],
+                rule_set_contents: vec![],
+            })
+            .unwrap();
+            output.nodes.into_iter().map(|n| n.name).collect::<Vec<_>>()
+        };
+        let home = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@a.example.com:8388#home\n";
+        let other = "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@b.example.com:8388#other\n";
+
+        assert_eq!(compile_nodes(&format!("{home}{other}")), ["other"]);
+        // The subscription was valid, so losing its only node is not an error.
+        assert!(compile_nodes(home).is_empty());
     }
 }

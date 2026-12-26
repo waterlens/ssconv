@@ -9,6 +9,7 @@ CLI, HTTP, and (future) WASM.
 
 - **Subscription parsing** -- SS (SIP002 + legacy), VMess, Trojan, VLESS, SSR, Hysteria, Hysteria2, AnyTLS, TUIC, SOCKS5, HTTP proxy links, base64-encoded lists, Clash / Mihomo YAML with expanded outbound proxy type support
 - **Clash / Mihomo generation** -- complete YAML configs with proxies, proxy-groups, rules, rule-providers, sniffer, and rule-aware DNS
+- **Tailscale outbounds** -- reach your tailnet from the same config as your proxies, with routing rules and MagicDNS set up
 - **External rule mixing** -- fetch, cache, and compile rule sets from [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script), or any URL
 - **Single-URL request model** -- the entire conversion request can be encoded into one shareable URL
 - **Web frontend** -- built-in rule-set explorer and request builder with 400+ curated rules
@@ -107,6 +108,12 @@ ssconv convert \
   --rule "Surge:GlobalMedia>Proxy" \
   --final-policy DIRECT
 
+# With a Tailscale outbound (repeat --tailscale for more)
+ssconv convert \
+  --sub "https://example.com/sub" \
+  --tailscale "name=home,auth-key=tskey-auth-x,cidrs=192.168.1.0/24,accept-routes=true" \
+  --final-policy Proxy
+
 # Output to file
 ssconv convert --sub "https://example.com/sub" -o config.yaml
 ```
@@ -151,6 +158,7 @@ GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy,geoip:cn>DIRE
 | `mrs`     | Prefer MRS for compatible rule-providers (`true`/`false`) | `true` |
 | `port`    | Clash mixed-port | `7891` |
 | `dns`     | DNS mode (default: `fake-ip`) | `fake-ip`, `redir-host` |
+| `tailscale` | [Tailscale outbound](#tailscale-outbounds) spec, repeatable | `name=home,accept-routes=true` |
 
 #### Full Mode (compressed JSON)
 
@@ -188,7 +196,10 @@ The `q` parameter contains `BASE64URL(DEFLATE(JSON))` where the JSON is a
     "dns": {
       "enhanced_mode": "fake-ip"
     }
-  }
+  },
+  "tailscale_outbounds": [
+    {"name": "home", "auth_key": "tskey-auth-x", "cidrs": ["192.168.1.0/24"], "accept_routes": true}
+  ]
 }
 ```
 
@@ -330,6 +341,143 @@ All blackmatrix7 URLs use the jsdelivr CDN.
 - Duplicates (same type + payload) are deduplicated, keeping the first occurrence.
 - The `MATCH` (final/fallback) rule is always appended last.
 
+## Tailscale Outbounds
+
+Phones allow only one active VPN, so the Tailscale app and a Mihomo client
+cannot run side by side. ssconv can put your tailnet inside the generated
+config instead, as one or more `type: tailscale` outbounds next to the
+subscription's proxies. A subscription is still required. Without Tailscale
+outbounds the output does not change.
+
+### Fields
+
+JSON uses the snake_case names below; the kebab-case form (`auth-key`) is
+accepted too.
+
+| Field | Type / default | Meaning |
+|-------|----------------|---------|
+| `name` | string, `tailscale` | Outbound name, at most 64 characters. Must be unique, not a built-in policy such as `DIRECT` or a proxy group's name, and without whitespace or any of ``/ \ ? # @ : [ ] % , \| ^ { } ` `` |
+| `hostname` | string | Device name shown in the tailnet |
+| `auth_key` | string | Auth key (`tskey-auth-...`) or OAuth client secret (`tskey-client-...`, requires `advertise_tags`) |
+| `advertise_tags` | list, max 32 | Tags for this device, each starting with `tag:` |
+| `control_url` | string | Headscale or other control server, `http://` or `https://` |
+| `state_dir` | string | Where Mihomo keeps this device's identity: a relative path without `..`, different for every outbound |
+| `ephemeral` | bool | Register as an ephemeral device |
+| `udp` | bool, `true` | Carry UDP. ssconv always writes it, because Mihomo's own default is `false` |
+| `accept_routes` | bool | Accept subnet routes advertised in the tailnet. Set it to `true` when using `cidrs` |
+| `exit_node` | string | Exit node IP, or `auto:any` |
+| `exit_node_allow_lan_access` | bool | Keep the local network reachable while using an exit node |
+| `dialer_proxy` | string | Proxy or group used to reach the tailnet |
+| `interface_name` | string | Network interface to bind to |
+| `routing_mark` | integer | Routing mark for outgoing connections |
+| `ip_version` | string | `dual`, `ipv4`, `ipv6`, `ipv4-prefer` or `ipv6-prefer` |
+| `include_in_proxy_group` | bool, automatic | Whether to list the outbound in `Proxy`. Automatic means only when `exit_node` is set |
+| `cidrs` | list, max 64 | Extra subnets to route to the tailnet, e.g. `192.168.1.0/24` |
+| `domains` | list, max 64 | Extra domain suffixes to route and resolve through the tailnet, e.g. `home.lan` |
+
+The last three only steer ssconv and are not written to the outbound.
+
+### Specs
+
+`--tailscale` and the `tailscale` query parameter take one spec per outbound
+and can be repeated. A spec is either shorthand or a JSON object:
+
+```
+name=home,auth-key=tskey-auth-x,cidrs=192.168.1.0/24|10.0.0.0/8,domains=home.lan,accept-routes=true
+```
+
+```json
+{"name": "home", "auth_key": "tskey-auth-x", "cidrs": ["192.168.1.0/24", "10.0.0.0/8"], "accept_routes": true}
+```
+
+In shorthand, commas separate the fields and `|` separates list items. Use JSON
+when a value contains either character. Specs without a name are numbered
+`tailscale`, `tailscale-2`, and so on. In the `tailscale_outbounds` JSON array
+there is no numbering, so name every outbound when there are several.
+
+### Generated Config
+
+For `name=home,auth-key=tskey-auth-x,cidrs=192.168.1.0/24,domains=home.lan,accept-routes=true`
+(excerpt):
+
+```yaml
+dns:
+  nameserver-policy:
+    +.ts.net: tailscale://home
+    +.home.lan: tailscale://home
+  direct-nameserver-follow-policy: true  # tailnet names also resolve when the group is set to DIRECT
+  fake-ip-filter:              # fake-ip mode only
+    - DOMAIN-SUFFIX,ts.net,real-ip
+    - DOMAIN-SUFFIX,home.lan,real-ip
+proxies:
+  # ... subscription proxies
+  - name: home
+    type: tailscale
+    auth-key: tskey-auth-x
+    udp: true
+    accept-routes: true
+proxy-groups:
+  - name: Tailscale
+    type: select
+    proxies: [home, DIRECT, REJECT]
+rules:
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - DOMAIN-SUFFIX,home.lan,Tailscale
+  - IP-CIDR,192.168.1.0/24,Tailscale,no-resolve
+  - DOMAIN-SUFFIX,ts.net,Tailscale
+  - IP-CIDR,100.64.0.0/10,Tailscale,no-resolve
+  - IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve
+  - IP-CIDR6,::/0,REJECT,no-resolve
+  # ... STUN rules, rule sets, final policy
+```
+
+The Tailscale rules come before the IPv6 reject rule and all rule sets, so
+neither `IP-CIDR6,::/0,REJECT` nor a private-network rule set can catch tailnet
+traffic first. MagicDNS names under `ts.net` and your extra `domains` are
+resolved by the tailnet.
+
+The group is called `Tailscale`, or `Tailscale-2` and so on when a proxy already
+has that name. If the request defines its own `Tailscale` group of type
+`select`, the outbounds are added to it; a group of any other type is left alone
+and the generated one is called `Tailscale-2`. Whenever the generated group has
+another name, a policy named `Tailscale` still means the proxy or group that is
+called that.
+
+### Several Outbounds
+
+- Outbounds without a `state_dir` each get their own, such as
+  `tailscale-<name>`, so their identities do not overwrite each other. A single
+  outbound uses Mihomo's default directory, `tailscale`; see
+  [Device identity](#notes) before changing the number of outbounds.
+- `cidrs` and `domains` go straight to the outbound that lists them, so several
+  tailnets work at the same time.
+- The default routes (`ts.net`, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`) go to
+  the `Tailscale` group. `ts.net` names are resolved by the first outbound
+  unless another one lists `ts.net` in `domains`.
+- A more specific domain or subnet wins over a wider one, including the default
+  routes. For identical entries, the first outbound listed wins.
+
+### Notes
+
+- **`Proxy` and `Auto`**: an outbound joins `Proxy` only when it has an
+  `exit_node` or sets `include_in_proxy_group` to `true`. `Auto` and other
+  probing groups never include Tailscale outbounds: without an exit node they
+  cannot reach the public test URL.
+- **At home**: with a single outbound, `cidrs` and `domains` also follow the
+  `Tailscale` group. Switch the group to `DIRECT` to reach your LAN directly.
+- **General traffic**: using `Tailscale` as the policy for rule sets or as the
+  final policy needs an exit node.
+- **Device identity**: going from one outbound to several, or back, changes the
+  automatic state directories, so a device registers again (a one-time auth key
+  will not work a second time) or picks up another one's identity. To avoid
+  that, set `state_dir` yourself before changing the list, using `tailscale` for
+  the outbound that is already in use.
+- **`dialer_proxy`**: do not point it at a group that contains the same
+  outbound.
+- **Auth keys**: a key in a URL ends up in browser histories and server logs.
+  Leave `auth_key` out to avoid that; Mihomo then logs a login link on first
+  start.
+
 ## Operational Limits
 
 | Limit | Default | Scope |
@@ -339,6 +487,7 @@ All blackmatrix7 URLs use the jsdelivr CDN.
 | Max subscription body | 4 MiB | Per fetched subscription |
 | Subscriptions per request | 3 | Maximum subscription sources in one request |
 | Rule sets per request | 100 | Maximum rule-set sources in one request |
+| Tailscale outbounds per request | 10 | Maximum Tailscale outbounds in one request |
 | Encoded `q` parameter | 64 KiB | Maximum base64url-encoded `q` string length |
 | Decompressed `q` payload | 512 KiB | Maximum inflated JSON size from `q` parameter |
 | HTTP conversion concurrency | 2 | Concurrent conversions in `serve` mode |

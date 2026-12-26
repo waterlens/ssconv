@@ -117,7 +117,9 @@ impl ConversionService {
 
     /// Execute a full conversion: validate → fetch → parse → compile → generate.
     pub async fn convert(&self, request: ConversionRequest) -> Result<ConvertOutput, ServiceError> {
-        // 0. Validate rule sources upfront before performing any network requests.
+        // 0. Validate Tailscale outbounds and rule sources upfront before performing any
+        // network requests.
+        request.validate_tailscale().map_err(ServiceError::from)?;
         for rs in &request.rule_sets {
             rule::validate_rule_source(rs).map_err(ServiceError::from)?;
         }
@@ -538,6 +540,7 @@ fn extract_upstream_headers(resp: &reqwest::Response) -> UpstreamHeaders {
 mod tests {
     use super::*;
     use crate::cache::DEFAULT_MAX_CACHE_BYTES;
+    use ssconv_core::model::TailscaleOutboundConfig;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -576,6 +579,26 @@ mod tests {
         assert!(headers.profile_update_interval.is_none());
         assert!(headers.subscription_userinfo.is_none());
         assert!(headers.profile_web_page_url.is_none());
+    }
+
+    #[tokio::test]
+    async fn invalid_tailscale_outbound_is_rejected_before_any_fetch() {
+        let (service, _tmp) = test_service(true);
+        // Nothing listens here, so any fetch attempt ends in BadGateway.
+        let mut request = ConversionRequest {
+            subscriptions: vec!["http://127.0.0.1:1/sub".into()],
+            ..Default::default()
+        };
+        let err = service.convert(request.clone()).await.err().unwrap();
+        assert!(matches!(err, ServiceError::BadGateway(_)), "got {err:?}");
+
+        request.tailscale_outbounds = vec![TailscaleOutboundConfig {
+            state_dir: Some("../foo".into()),
+            ..Default::default()
+        }];
+        let err = service.convert(request).await.err().unwrap();
+        assert!(matches!(err, ServiceError::BadRequest(_)), "got {err:?}");
+        assert!(err.to_string().contains("state_dir"), "got {err}");
     }
 
     #[tokio::test]
@@ -699,7 +722,7 @@ mod tests {
                 let mut req_buf = [0u8; 1024];
                 let _ = socket.read(&mut req_buf).await;
                 let resp = format!(
-                    "HTTP/1.1 302 Found\r\nLocation: http://{loop_addr}/next\r\nContent-Length: 0\r\n\r\n"
+                    "HTTP/1.1 302 Found\r\nLocation: http://{loop_addr}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
                 let _ = socket.write_all(resp.as_bytes()).await;
             }

@@ -1,4 +1,4 @@
-use crate::error::{Result, SsconvError};
+use crate::error::{Result, SsconvError, quoted};
 use crate::model::*;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -54,15 +54,78 @@ pub struct ConversionRequest {
         deserialize_with = "deserialize_tailscale_outbounds"
     )]
     pub tailscale_outbounds: Vec<TailscaleOutboundConfig>,
+
+    /// The sing-box version the config is for, e.g. "1.12"; unset means the current one.
+    /// Only used for the sing-box target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sing_box_version: Option<String>,
+
+    /// Whether the config is for someone who must not learn the URLs it is made from. Then Clash
+    /// providers with embedded content get neutral names, which the JSON targets always have.
+    ///
+    /// Set by the server for short links, and not a part of the stored or encoded request.
+    #[serde(skip)]
+    pub hide_urls: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub enum OutputTarget {
     #[default]
-    #[serde(alias = "mihomo")]
+    #[serde(rename = "clash", alias = "mihomo")]
     Clash,
+    #[serde(rename = "sing-box", alias = "singbox")]
+    SingBox,
+    /// Xray's JSON format, which V2Ray itself no longer shares
+    #[serde(rename = "v2ray", alias = "xray")]
+    V2ray,
 }
+
+impl OutputTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clash => "clash",
+            Self::SingBox => "sing-box",
+            Self::V2ray => "v2ray",
+        }
+    }
+
+    /// The name to use in messages
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clash => "Clash",
+            Self::SingBox => "sing-box",
+            Self::V2ray => "Xray",
+        }
+    }
+
+    pub fn content_type(self) -> &'static str {
+        match self {
+            Self::Clash => "text/yaml; charset=utf-8",
+            Self::SingBox | Self::V2ray => "application/json; charset=utf-8",
+        }
+    }
+}
+
+impl std::str::FromStr for OutputTarget {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "clash" | "mihomo" => Ok(Self::Clash),
+            "sing-box" | "singbox" => Ok(Self::SingBox),
+            "v2ray" | "xray" => Ok(Self::V2ray),
+            _ => Err(format!(
+                "unknown target {}; expected clash, sing-box, or v2ray",
+                quoted(value)
+            )),
+        }
+    }
+}
+
+/// The oldest sing-box minor version whose config format ssconv writes
+const MIN_SING_BOX_MINOR: u32 = 12;
+/// Used when the request names no version
+const CURRENT_SING_BOX_MINOR: u32 = 14;
 
 impl Default for ConversionRequest {
     fn default() -> Self {
@@ -74,11 +137,34 @@ impl Default for ConversionRequest {
             final_policy: default_final_policy(),
             clash_options: ClashOptions::default(),
             tailscale_outbounds: Vec::new(),
+            sing_box_version: None,
+            hide_urls: false,
         }
     }
 }
 
 impl ConversionRequest {
+    /// The `x` of the sing-box 1.x version this config is for.
+    pub fn sing_box_minor(&self) -> Result<u32> {
+        let Some(version) = &self.sing_box_version else {
+            return Ok(CURRENT_SING_BOX_MINOR);
+        };
+        let minor = version
+            .strip_prefix("1.")
+            .map(|rest| rest.split_once('.').map_or(rest, |(minor, _)| minor))
+            // `u32::from_str` would also accept a leading '+'.
+            .filter(|minor| minor.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|minor| minor.parse().ok());
+        match minor {
+            Some(minor) if minor >= MIN_SING_BOX_MINOR => Ok(minor),
+            _ => Err(SsconvError::InvalidRequest(format!(
+                "sing-box version {} is not supported; \
+                 use 1.{MIN_SING_BOX_MINOR} or later, for example 1.{CURRENT_SING_BOX_MINOR}",
+                quoted(version)
+            ))),
+        }
+    }
+
     /// Check the Tailscale outbounds, including against this request's proxy groups:
     /// Mihomo keeps proxies and groups in one namespace and refuses a config with duplicates.
     pub fn validate_tailscale(&self) -> Result<()> {
@@ -92,6 +178,34 @@ impl ConversionRequest {
             }
         }
         Ok(())
+    }
+
+    /// Every name that the request expects a group, node, outbound or built-in policy to have
+    pub(crate) fn referenced_names(&self) -> HashSet<&str> {
+        let members = self.proxy_groups.iter().flat_map(|g| &g.extra_proxies);
+        let policies = self.rule_sets.iter().map(|rs| &rs.policy);
+        let outbounds = self.tailscale_outbounds.iter();
+        let dialers = outbounds.filter_map(|o| o.dialer_proxy.as_ref());
+        // `https://1.1.1.1/dns-query#Proxy&h3=true`
+        let dns = self.clash_options.dns.iter().flat_map(|dns| {
+            [
+                &dns.default_nameserver,
+                &dns.proxy_server_nameserver,
+                &dns.direct_nameserver,
+                &dns.nameserver,
+            ]
+        });
+        let detours = dns
+            .flatten()
+            .filter_map(|server| server.split_once('#'))
+            .flat_map(|(_, options)| options.split('&'));
+        members
+            .chain(policies)
+            .chain(dialers)
+            .chain([&self.final_policy])
+            .map(|name| name.trim())
+            .chain(detours)
+            .collect()
     }
 }
 
@@ -342,15 +456,13 @@ fn split_tailscale_specs(value: &str) -> Vec<&str> {
 /// Encode a ConversionRequest into a compact URL query parameter value.
 /// Returns the base64url-encoded, deflate-compressed JSON.
 pub fn encode_request(req: &ConversionRequest) -> Result<String> {
-    let json =
-        serde_json::to_string(req).map_err(|e| SsconvError::Encoding(format!("json: {e}")))?;
+    fn failed(e: impl std::fmt::Display) -> SsconvError {
+        SsconvError::Encoding(format!("the request cannot be encoded: {e}"))
+    }
+    let json = serde_json::to_string(req).map_err(failed)?;
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-    encoder
-        .write_all(json.as_bytes())
-        .map_err(|e| SsconvError::Encoding(format!("deflate: {e}")))?;
-    let compressed = encoder
-        .finish()
-        .map_err(|e| SsconvError::Encoding(format!("deflate finish: {e}")))?;
+    encoder.write_all(json.as_bytes()).map_err(failed)?;
+    let compressed = encoder.finish().map_err(failed)?;
     Ok(URL_SAFE_NO_PAD.encode(&compressed))
 }
 
@@ -360,16 +472,17 @@ pub fn encode_request(req: &ConversionRequest) -> Result<String> {
 /// 1. The encoded string must not exceed [`MAX_ENCODED_Q_LEN`] bytes.
 /// 2. The decompressed JSON must not exceed [`MAX_DECOMPRESSED_Q_LEN`] bytes.
 pub fn decode_request(encoded: &str) -> Result<ConversionRequest> {
+    let damaged = |problem: &str| SsconvError::Encoding(format!("the encoded request {problem}"));
     if encoded.len() > MAX_ENCODED_Q_LEN {
         return Err(SsconvError::InvalidRequest(format!(
-            "encoded q parameter too large ({} bytes, max {MAX_ENCODED_Q_LEN})",
+            "the encoded request is too large ({} bytes, max {MAX_ENCODED_Q_LEN})",
             encoded.len()
         )));
     }
 
     let compressed = URL_SAFE_NO_PAD
         .decode(encoded)
-        .map_err(|e| SsconvError::Encoding(format!("base64url: {e}")))?;
+        .map_err(|_| damaged("is not valid base64url"))?;
 
     // Use Take to bound decompression — read at most MAX_DECOMPRESSED_Q_LEN + 1
     // bytes so we can detect overflow without unbounded allocation.
@@ -378,18 +491,32 @@ pub fn decode_request(encoded: &str) -> Result<ConversionRequest> {
     let mut json_bytes = Vec::new();
     limited
         .read_to_end(&mut json_bytes)
-        .map_err(|e| SsconvError::Encoding(format!("inflate: {e}")))?;
+        .map_err(|_| damaged("cannot be decompressed"))?;
 
     if json_bytes.len() > MAX_DECOMPRESSED_Q_LEN {
         return Err(SsconvError::InvalidRequest(format!(
-            "decompressed q payload too large (>{MAX_DECOMPRESSED_Q_LEN} bytes)"
+            "the decoded request is too large (> {MAX_DECOMPRESSED_Q_LEN} bytes)"
         )));
     }
 
-    let json = String::from_utf8(json_bytes)
-        .map_err(|e| SsconvError::Encoding(format!("inflate produced invalid UTF-8: {e}")))?;
+    let json = String::from_utf8(json_bytes).map_err(|_| damaged("is not valid UTF-8"))?;
 
-    serde_json::from_str(&json).map_err(|e| SsconvError::Encoding(format!("json decode: {e}")))
+    serde_json::from_str(&json).map_err(|e| {
+        // serde quotes a value of the wrong type.
+        let reason = match e.to_string() {
+            text if text.contains("://") => format!(
+                "a field has the wrong type at line {} column {}",
+                e.line(),
+                e.column()
+            ),
+            text => text,
+        };
+        if e.is_data() {
+            SsconvError::Encoding(reason)
+        } else {
+            damaged(&format!("is not valid JSON ({reason})"))
+        }
+    })
 }
 
 /// Parse a ConversionRequest from HTTP query parameters.
@@ -407,14 +534,17 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
     let mut req = ConversionRequest::default();
 
     if let Some(target) = params.get("target") {
-        req.target = match target.as_str() {
-            "clash" | "mihomo" => OutputTarget::Clash,
-            _ => {
-                return Err(SsconvError::InvalidRequest(format!(
-                    "unknown target: {target}"
-                )));
-            }
-        };
+        req.target = target.parse().map_err(SsconvError::InvalidRequest)?;
+    }
+
+    req.sing_box_version = ["sing_box_version", "sing-box-version"]
+        .iter()
+        .filter_map(|key| params.get(*key))
+        .map(|version| version.trim())
+        .find(|version| !version.is_empty())
+        .map(String::from);
+    if req.target == OutputTarget::SingBox {
+        req.sing_box_minor()?;
     }
 
     // Subscriptions: pipe-separated
@@ -467,7 +597,8 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
             "false" | "0" => false,
             _ => {
                 return Err(SsconvError::InvalidRequest(format!(
-                    "invalid reality_mlkem '{value}'; expected true or false"
+                    "reality_mlkem is {}; expected true or false",
+                    quoted(value)
                 )));
             }
         };
@@ -480,13 +611,15 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
         for entry in groups.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let Some((name, gtype)) = entry.split_once(':') else {
                 return Err(SsconvError::InvalidRequest(format!(
-                    "invalid group '{entry}'; expected name:type"
+                    "group {} has no type; expected name:type",
+                    quoted(entry)
                 )));
             };
             let name = name.trim();
             if name.is_empty() {
                 return Err(SsconvError::InvalidRequest(format!(
-                    "empty group name in '{entry}'"
+                    "empty group name in {}",
+                    quoted(entry)
                 )));
             }
             let group_type = match gtype.trim() {
@@ -496,8 +629,11 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
                 "load-balance" => ProxyGroupType::LoadBalance,
                 "relay" => ProxyGroupType::Relay,
                 other => {
+                    // In `https://…:select` the type starts after the scheme.
+                    let other = if entry.contains("://") { entry } else { other };
                     return Err(SsconvError::InvalidRequest(format!(
-                        "unknown group type '{other}'; expected select, url-test, fallback, load-balance, or relay"
+                        "unknown group type {}; expected select, url-test, fallback, load-balance, or relay",
+                        quoted(other)
                     )));
                 }
             };
@@ -582,12 +718,13 @@ pub fn parse_from_query(params: &BTreeMap<String, String>) -> Result<ConversionR
     if let Some(port) = params.get("port") {
         let p: u16 = port.parse().map_err(|_| {
             SsconvError::InvalidRequest(format!(
-                "invalid port '{port}'; expected integer 1..=65535"
+                "port is {}; expected a number from 1 to 65535",
+                quoted(port)
             ))
         })?;
         if p == 0 {
             return Err(SsconvError::InvalidRequest(
-                "invalid port '0'; expected integer 1..=65535".into(),
+                "port is '0'; expected a number from 1 to 65535".into(),
             ));
         }
         req.clash_options.mixed_port = p;
@@ -661,6 +798,8 @@ mod tests {
                 ..Default::default()
             },
             tailscale_outbounds: Vec::new(),
+            sing_box_version: None,
+            hide_urls: true,
         };
         let encoded = encode_request(&req).unwrap();
         let decoded = decode_request(&encoded).unwrap();
@@ -668,6 +807,10 @@ mod tests {
         assert_eq!(decoded.rule_sets.len(), 1);
         assert_eq!(decoded.rule_sets[0].source, "geosite:google");
         assert!(decoded.clash_options.mrs_rule_providers);
+        // Only the server says for whom a config is.
+        assert!(!decoded.hide_urls);
+        let asked: ConversionRequest = serde_json::from_str(r#"{"hide_urls": true}"#).unwrap();
+        assert!(!asked.hide_urls);
     }
 
     #[test]
@@ -1104,5 +1247,116 @@ mod tests {
         let q = encode_request(&req).unwrap();
         let parsed = parse_from_query_pairs(&pairs(&[("tailscale", "oops"), ("q", &q)])).unwrap();
         assert_eq!(names(&parsed.tailscale_outbounds), ["DIRECT"]);
+    }
+
+    #[test]
+    fn test_output_targets() {
+        for (target, names) in [
+            (OutputTarget::Clash, ["clash", "mihomo"]),
+            (OutputTarget::SingBox, ["sing-box", "singbox"]),
+            (OutputTarget::V2ray, ["v2ray", "xray"]),
+        ] {
+            assert_eq!(target.as_str(), names[0]);
+            assert_eq!(serde_json::to_value(target).unwrap(), names[0]);
+            for name in names {
+                assert_eq!(name.parse(), Ok(target));
+                let json = serde_json::json!({ "target": name });
+                let req: ConversionRequest = serde_json::from_value(json).unwrap();
+                assert_eq!(req.target, target);
+                let req = parse_from_query_pairs(&pairs(&[("target", name)])).unwrap();
+                assert_eq!(req.target, target);
+                let decoded = decode_request(&encode_request(&req).unwrap()).unwrap();
+                assert_eq!(decoded.target, target);
+            }
+        }
+        let err = parse_from_query_pairs(&pairs(&[("target", "surge")])).unwrap_err();
+        assert!(matches!(err, SsconvError::InvalidRequest(_)));
+        assert!(err.to_string().contains("clash, sing-box, or v2ray"));
+    }
+
+    #[test]
+    fn test_sing_box_version() {
+        let minor = |version: &str| {
+            ConversionRequest {
+                sing_box_version: Some(version.into()),
+                ..Default::default()
+            }
+            .sing_box_minor()
+        };
+        assert_eq!(ConversionRequest::default().sing_box_minor().unwrap(), 14);
+        for (version, expected) in [
+            ("1.12", 12),
+            ("1.12.25", 12),
+            ("1.14.13", 14),
+            ("1.15.0-beta.8", 15),
+        ] {
+            assert_eq!(minor(version).unwrap(), expected);
+        }
+        for version in [
+            "",
+            "1",
+            "1.",
+            "1.11",
+            "1.11.4",
+            "2.0",
+            "2.14",
+            "1.x",
+            "1.+12",
+            "1.-12",
+            "1.12-beta",
+            "v1.12",
+            " 1.12",
+            "1..12",
+            "1.99999999999",
+        ] {
+            let err = minor(version).unwrap_err();
+            assert!(matches!(err, SsconvError::InvalidRequest(_)), "{version}");
+        }
+    }
+
+    #[test]
+    fn test_sing_box_version_query() {
+        let parse = |target, key, version| {
+            parse_from_query_pairs(&pairs(&[("target", target), (key, version)]))
+                .map(|req| req.sing_box_version)
+        };
+        for key in ["sing_box_version", "sing-box-version"] {
+            assert_eq!(parse("sing-box", key, "1.12").unwrap().unwrap(), "1.12");
+            assert_eq!(parse("sing-box", key, " ").unwrap(), None);
+            assert!(parse("sing-box", key, "1.11").is_err());
+            // Without a meaning for the other targets
+            assert!(parse("clash", key, "1.11").is_ok());
+        }
+        let json = serde_json::to_string(&ConversionRequest::default()).unwrap();
+        assert!(!json.contains("sing_box"), "{json}");
+    }
+
+    #[test]
+    fn test_errors_do_not_quote_pasted_urls() {
+        const URL: &str = "https://h.example/SECRET?t=SECRET";
+        let group = format!("{URL}:select");
+        for (key, value) in [
+            ("target", URL),
+            ("dns", URL),
+            ("ipv6_mode", URL),
+            ("reality_mlkem", URL),
+            ("port", URL),
+            ("groups", URL),
+            ("groups", &group),
+            ("tailscale", URL),
+            ("tailscale", &format!("name={}", URL.replace('=', "-"))),
+        ] {
+            let err = parse_from_query_pairs(&pairs(&[(key, value)])).unwrap_err();
+            assert!(!err.to_string().contains("SECRET"), "{key}: {err}");
+        }
+
+        let mut compressed = DeflateEncoder::new(Vec::new(), Compression::best());
+        compressed
+            .write_all(format!(r#"{{"subscriptions": "{URL}"}}"#).as_bytes())
+            .unwrap();
+        let q = URL_SAFE_NO_PAD.encode(compressed.finish().unwrap());
+        let err = decode_request(&q).unwrap_err().to_string();
+        assert!(err.contains("wrong type at line 1"), "{err}");
+        assert!(!err.contains("SECRET"), "{err}");
     }
 }

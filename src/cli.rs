@@ -1,4 +1,6 @@
 use crate::cache::FileCache;
+use crate::http::ServeOptions;
+use crate::profiles::DEFAULT_MAX_PROFILES;
 use crate::service::ConversionService;
 use clap::{Parser, Subcommand};
 use ssconv_core::model::*;
@@ -11,7 +13,7 @@ use std::time::Duration;
 #[command(
     name = "ssconv",
     version,
-    about = "Subscription converter for Clash/Mihomo"
+    about = "Subscription converter for Clash (Mihomo), sing-box and Xray"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -26,9 +28,13 @@ pub enum Commands {
         #[arg(short, long, required = true)]
         sub: Vec<String>,
 
-        /// Output target format
+        /// Output format: clash (or mihomo), sing-box, v2ray (or xray)
         #[arg(short, long, default_value = "clash")]
-        target: String,
+        target: OutputTarget,
+
+        /// The sing-box version the config is for, 1.12 or later (default: the current one)
+        #[arg(long, value_name = "VERSION")]
+        sing_box_version: Option<String>,
 
         /// Rule sources in "source>policy" format (can be specified multiple times)
         /// Examples: "geosite:google>Proxy", "geoip:cn>DIRECT"
@@ -39,11 +45,11 @@ pub enum Commands {
         #[arg(long, default_value = "DIRECT")]
         final_policy: String,
 
-        /// Inline all rule-sets instead of using rule-providers
+        /// Put all rules into the config instead of letting the client download them (always so for v2ray)
         #[arg(long)]
         inline_rules: bool,
 
-        /// Prefer precompiled MRS for compatible rule-providers
+        /// Prefer precompiled MRS for compatible rule-providers (Clash only)
         #[arg(long, alias = "mrs-rule-providers", conflicts_with = "inline_rules")]
         mrs_rules: bool,
 
@@ -59,11 +65,11 @@ pub enum Commands {
         #[arg(long = "tailscale", value_name = "SPEC")]
         tailscale: Vec<String>,
 
-        /// Mixed port for Clash config
+        /// Local port for HTTP and SOCKS
         #[arg(long, default_value = "7890", value_parser = clap::value_parser!(u16).range(1..))]
         port: u16,
 
-        /// DNS mode for generated Mihomo config
+        /// DNS mode of the generated config
         #[arg(
             long,
             default_value = "fake-ip",
@@ -123,11 +129,21 @@ pub enum Commands {
         #[arg(long, default_value = "86400")]
         cache_ttl: u64,
 
+        /// Directory for hosted short links, for one server at a time (default: $STATE_DIRECTORY/profiles, else
+        /// $XDG_DATA_HOME/ssconv/profiles, else ~/.local/share/ssconv/profiles)
+        #[arg(long)]
+        profile_dir: Option<PathBuf>,
+
+        /// How many short links can be stored; 0 means no new ones
+        #[arg(long, default_value_t = DEFAULT_MAX_PROFILES)]
+        max_profiles: usize,
+
         /// Also serve the web frontend on this port (default: 7695)
         #[arg(long, num_args = 0..=1, default_missing_value = "7695")]
         with_frontend: Option<u16>,
 
-        /// Allow fetching subscriptions and rule-sets from private/loopback IP addresses
+        /// Allow fetching subscriptions and rule-sets from private/loopback IP addresses.
+        /// Web pages from other hosts can then no longer use this server
         #[arg(long)]
         allow_private_ips: bool,
     },
@@ -154,6 +170,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Convert {
             sub,
             target,
+            sing_box_version,
             rule,
             final_policy,
             inline_rules,
@@ -181,14 +198,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?;
             let service = ConversionService::with_allow_private_ips(client, cache, true);
-
-            let _target = match target.as_str() {
-                "clash" | "mihomo" => OutputTarget::Clash,
-                _ => {
-                    eprintln!("error: unsupported target: {target}");
-                    std::process::exit(1);
-                }
-            };
 
             // Parse proxy groups first so rules without explicit `>policy` default to the primary group.
             let proxy_groups = if group.is_empty() {
@@ -306,7 +315,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .collect();
 
             let request = ConversionRequest {
-                target: _target,
+                target,
                 subscriptions: sub,
                 proxy_groups,
                 rule_sets,
@@ -327,9 +336,14 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ..Default::default()
                 },
                 tailscale_outbounds,
+                sing_box_version,
+                hide_urls: false,
             };
 
             let output_data = service.convert(request).await?;
+            for warning in &output_data.warnings {
+                eprintln!("warning: {warning}");
+            }
 
             if let Some(output_path) = output {
                 std::fs::write(&output_path, &output_data.body)?;
@@ -356,19 +370,29 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             listen,
             cache_dir,
             cache_ttl,
+            profile_dir,
+            max_profiles,
             with_frontend,
             allow_private_ips,
         } => {
+            let server = crate::http::serve(ServeOptions {
+                listen,
+                cache_dir,
+                cache_ttl,
+                profile_dir,
+                max_profiles,
+                allow_private_ips,
+            });
             if let Some(port) = with_frontend {
                 let frontend_addr = format!("0.0.0.0:{port}");
                 let frontend_listener = tokio::net::TcpListener::bind(&frontend_addr).await?;
                 eprintln!("frontend: http://127.0.0.1:{port}");
                 tokio::try_join!(
-                    crate::http::serve(&listen, cache_dir, cache_ttl, allow_private_ips),
+                    server,
                     crate::http::serve_frontend_listener(frontend_listener),
                 )?;
             } else {
-                crate::http::serve(&listen, cache_dir, cache_ttl, allow_private_ips).await?;
+                server.await?;
             }
         }
 
@@ -453,5 +477,27 @@ mod tests {
             .err()
             .expect("--sub must stay required");
         assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn convert_accepts_every_target_name() {
+        let parse = |name: &str| {
+            let args = ["ssconv", "convert", "--sub", "x", "--target", name];
+            Cli::try_parse_from(args).map(|cli| match cli.command {
+                Commands::Convert { target, .. } => target,
+                _ => panic!("expected the convert command"),
+            })
+        };
+        for (names, target) in [
+            (["clash", "mihomo"], OutputTarget::Clash),
+            (["sing-box", "singbox"], OutputTarget::SingBox),
+            (["v2ray", "xray"], OutputTarget::V2ray),
+        ] {
+            for name in names {
+                assert_eq!(parse(name).unwrap(), target);
+            }
+        }
+        let err = parse("surge").unwrap_err().to_string();
+        assert!(err.contains("sing-box"), "{err}");
     }
 }

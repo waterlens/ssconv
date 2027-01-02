@@ -1,11 +1,16 @@
 use crate::error::{Result, SsconvError};
 use crate::model::*;
+use crate::yaml::{self, YamlError};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use serde::Deserializer;
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// Spellings of the REALITY key share switch, in Clash YAML and in `vless://` links
-const REALITY_MLKEM_KEYS: [&str; 2] = ["support-x25519mlkem768", "support_x25519mlkem768"];
+pub(crate) const REALITY_MLKEM_KEYS: [&str; 2] =
+    ["support-x25519mlkem768", "support_x25519mlkem768"];
 
 /// Parse subscription content into a list of proxy nodes.
 ///
@@ -14,13 +19,30 @@ const REALITY_MLKEM_KEYS: [&str; 2] = ["support-x25519mlkem768", "support_x25519
 /// 2. Base64-encoded link list
 /// 3. Plain-text link list (one per line)
 pub fn parse_subscription(content: &str) -> Result<Vec<ProxyNode>> {
+    parse_subscription_as(content, false)
+}
+
+/// Like `parse_subscription`, but reads YAML as loosely as Mihomo does: also nodes with a quoted port,
+/// an unquoted number as name or options from a merge key, and text that looks like a number.
+///
+/// Only for the JSON targets, because the Clash output must not change.
+pub(crate) fn parse_subscription_loosely(content: &str) -> Result<Vec<ProxyNode>> {
+    parse_subscription_as(content, true)
+}
+
+fn parse_subscription_as(content: &str, loosely: bool) -> Result<Vec<ProxyNode>> {
     let trimmed = content.trim();
 
     // Try Clash YAML config first.
-    if let Some(nodes) = try_parse_proxy_yaml(trimmed) {
-        return Ok(nodes);
-    }
+    let too_large = match try_parse_proxy_yaml(trimmed, loosely) {
+        Ok(Some(nodes)) => return Ok(nodes),
+        Ok(None) => None,
+        Err(e) => Some(e),
+    };
+    parse_links(trimmed).map_err(|e| too_large.unwrap_or(e))
+}
 
+fn parse_links(trimmed: &str) -> Result<Vec<ProxyNode>> {
     // Try base64 decode (supports standard, unpadded, and URL-safe base64)
     let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
     if let Ok(text) = decode_base64_flexible(&compact)
@@ -39,19 +61,55 @@ pub fn parse_subscription(content: &str) -> Result<Vec<ProxyNode>> {
     ))
 }
 
-fn try_parse_proxy_yaml(content: &str) -> Option<Vec<ProxyNode>> {
-    let value: serde_yaml::Value = serde_yaml::from_str(content).ok()?;
-    let proxies = value.get("proxies")?.as_sequence()?;
-    let mut nodes = Vec::new();
-    for proxy in proxies {
-        if let Some(node) = parse_yaml_proxy(proxy) {
-            nodes.push(node);
+/// None if this is no YAML with nodes. Fails only if it is too large to tell.
+fn try_parse_proxy_yaml(content: &str, loosely: bool) -> Result<Option<Vec<ProxyNode>>> {
+    let document = match yaml::parse(content) {
+        Ok(document) => document,
+        Err(YamlError::Syntax) => return Ok(None),
+        Err(YamlError::TooLarge) => {
+            return Err(SsconvError::InvalidSubscription(
+                "the YAML of a subscription is nested too deeply or has too many values".into(),
+            ));
         }
+    };
+    let mut value = document.value;
+    if let Some(map) = value.as_mapping_mut() {
+        map.retain(|key, _| key == "proxies");
     }
-    if nodes.is_empty() {
-        return None;
+    // A file with a long number was an error in Clash output too, so there is nothing to keep.
+    if (loosely || document.has_long_number) && has_reformatted_text(&value) {
+        // Restores what comes before an error, if there is one.
+        let _ = RestoreText(&mut value).deserialize(serde_yaml::Deserializer::from_str(content));
     }
-    Some(nodes)
+    let Some(proxies) = value.get_mut("proxies").and_then(|p| p.as_sequence_mut()) else {
+        return Ok(None);
+    };
+    if loosely {
+        proxies.iter_mut().for_each(normalize_yaml_proxy);
+    }
+    let nodes: Vec<ProxyNode> = proxies.iter().filter_map(parse_yaml_proxy).collect();
+    Ok((!nodes.is_empty()).then_some(nodes))
+}
+
+/// What a node dials through, whatever way the option is written
+pub(crate) fn dialer_proxy(options: &serde_yaml::Mapping) -> Option<&str> {
+    let is_dialer = |key: &serde_yaml::Value| {
+        key.as_str()
+            .is_some_and(|key| option_name(key) == "dialer-proxy")
+    };
+    let (_, dialer) = options.iter().find(|(key, _)| is_dialer(key))?;
+    dialer.as_str().filter(|dialer| !dialer.trim().is_empty())
+}
+
+/// Merge keys and quoted ports, see `parse_subscription_loosely`
+fn normalize_yaml_proxy(proxy: &mut serde_yaml::Value) {
+    // A bad merge key leaves the node as it is.
+    let _ = proxy.apply_merge();
+    if let Some(port) = proxy.get_mut("port")
+        && let Some(number) = port.as_str().and_then(|p| p.trim().parse::<u16>().ok())
+    {
+        *port = number.into();
+    }
 }
 
 fn parse_yaml_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
@@ -66,7 +124,113 @@ fn parse_yaml_proxy(value: &serde_yaml::Value) -> Option<ProxyNode> {
     let protocol = parse_typed_yaml_proxy(proxy_type, map)
         .unwrap_or_else(|| parse_known_proxy_protocol(proxy_type, map));
 
-    Some(ProxyNode { name, protocol })
+    Some(ProxyNode {
+        name,
+        protocol,
+        full: Some(map.clone()),
+    })
+}
+
+/// Options that are text, whatever they look like
+const YAML_TEXT_KEYS: &[&str] = &[
+    "auth",
+    "auth-str",
+    "encryption",
+    "fingerprint",
+    "grpc-service-name",
+    "name",
+    "obfs-param",
+    "obfs-password",
+    "password",
+    "pre-shared-key",
+    "private-key",
+    "protocol-param",
+    "psk",
+    "public-key",
+    "short-id",
+    "token",
+    "username",
+    "uuid",
+];
+
+fn is_yaml_text_key(key: &serde_yaml::Value) -> bool {
+    key.as_str()
+        .is_some_and(|key| YAML_TEXT_KEYS.contains(&&*option_name(key)))
+}
+
+/// What Mihomo calls an option: it ignores case, and takes `skip_cert_verify` for `skip-cert-verify`.
+pub(crate) fn option_name(key: &str) -> Cow<'_, str> {
+    // The only name with a capital letter
+    if key.eq_ignore_ascii_case("alterId") {
+        return "alterId".into();
+    }
+    if key.contains(|c: char| c == '_' || c.is_ascii_uppercase()) {
+        return key.to_ascii_lowercase().replace('_', "-").into();
+    }
+    key.into()
+}
+
+/// Whether this was text in the file, but was read as another type: the unquoted short ID `12e4`
+/// becomes `120000.0`.
+fn is_reformatted(key: &serde_yaml::Value, value: &serde_yaml::Value) -> bool {
+    is_yaml_text_key(key) && (value.is_number() || value.is_bool())
+}
+
+fn has_reformatted_text(value: &serde_yaml::Value) -> bool {
+    match value {
+        serde_yaml::Value::Mapping(map) => map
+            .iter()
+            .any(|(key, value)| is_reformatted(key, value) || has_reformatted_text(value)),
+        serde_yaml::Value::Sequence(items) => items.iter().any(has_reformatted_text),
+        _ => false,
+    }
+}
+
+/// Reads a file again, next to the value it was parsed to, and puts the text at each
+/// `YAML_TEXT_KEYS` scalar back as it is written. Skips everything that the value does not have.
+struct RestoreText<'a>(&'a mut serde_yaml::Value);
+
+impl<'de> DeserializeSeed<'de> for RestoreText<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> std::result::Result<(), D::Error> {
+        match self.0 {
+            serde_yaml::Value::Mapping(_) => input.deserialize_map(self),
+            serde_yaml::Value::Sequence(_) => input.deserialize_seq(self),
+            _ => input.deserialize_ignored_any(IgnoredAny).map(drop),
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for RestoreText<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the same YAML value as before")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> std::result::Result<(), A::Error> {
+        while let Some(key) = entries.next_key::<serde_yaml::Value>()? {
+            match self.0.get_mut(&key) {
+                // Asked for a string, the YAML parser returns a scalar as it is written.
+                Some(value) if is_reformatted(&key, value) => {
+                    *value = entries.next_value::<String>()?.into();
+                }
+                Some(value) => entries.next_value_seed(RestoreText(value))?,
+                None => {
+                    entries.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> std::result::Result<(), A::Error> {
+        for value in self.0.as_sequence_mut().into_iter().flatten() {
+            items.next_element_seed(RestoreText(value))?;
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -435,10 +599,10 @@ pub fn parse_proxy_link(link: &str) -> Result<ProxyNode> {
         // (auth@host:port) with no subscription path or query string.
         parse_http_proxy_link(link)
     } else {
-        Err(SsconvError::InvalidProxyLink(format!(
-            "unsupported protocol: {}",
-            link.split("://").next().unwrap_or("unknown")
-        )))
+        // The errors in this file never quote the link, which contains passwords.
+        Err(SsconvError::InvalidProxyLink(
+            "unsupported or missing protocol".into(),
+        ))
     }
 }
 
@@ -509,6 +673,7 @@ fn parse_ss_link(link: &str) -> Result<ProxyNode> {
                 plugin_opts,
                 udp: Some(true),
             }),
+            full: ss_link_extras(&params),
         })
     } else {
         // Legacy format: base64(method:password@host:port)
@@ -533,6 +698,7 @@ fn parse_ss_link(link: &str) -> Result<ProxyNode> {
                 plugin_opts: None,
                 udp: Some(true),
             }),
+            full: None,
         })
     }
 }
@@ -687,6 +853,7 @@ fn parse_vmess_link(link: &str) -> Result<ProxyNode> {
             skip_cert_verify: None,
             udp: Some(true),
         }),
+        full: Some(link_extras(&vmess_params(&json))),
     })
 }
 
@@ -726,6 +893,18 @@ fn parse_trojan_link(link: &str) -> Result<ProxyNode> {
         None
     };
 
+    let mut extras = link_extras(&params);
+    // trojan-go: `ss;aes-128-gcm:password`
+    if let Some(ss) = params.get("encryption").and_then(|e| e.strip_prefix("ss;"))
+        && let Some((method, password)) = ss.split_once(':')
+    {
+        let mut options = serde_yaml::Mapping::new();
+        insert_yaml_bool(&mut options, "enabled", true);
+        insert_yaml_str(&mut options, "method", method);
+        insert_yaml_str(&mut options, "password", password);
+        extras.insert("ss-opts".into(), options.into());
+    }
+
     Ok(ProxyNode {
         name: fragment.unwrap_or_else(|| format!("{server}:{port}")),
         protocol: ProxyProtocol::Trojan(TrojanConfig {
@@ -739,6 +918,7 @@ fn parse_trojan_link(link: &str) -> Result<ProxyNode> {
             grpc_opts,
             udp: Some(true),
         }),
+        full: Some(extras),
     })
 }
 
@@ -919,6 +1099,11 @@ fn parse_vless_link(link: &str) -> Result<ProxyNode> {
         }
     };
 
+    let mut extras = link_extras(&params);
+    if let Some(encryption) = given(&params, "encryption") {
+        insert_yaml_str(&mut extras, "encryption", encryption);
+    }
+
     Ok(ProxyNode {
         name: fragment.unwrap_or_else(|| format!("{server}:{port}")),
         protocol: ProxyProtocol::Vless(Box::new(VlessConfig {
@@ -942,6 +1127,7 @@ fn parse_vless_link(link: &str) -> Result<ProxyNode> {
             packet_encoding,
             udp: Some(true),
         })),
+        full: Some(extras),
     })
 }
 
@@ -988,7 +1174,7 @@ fn parse_ssr_link(link: &str) -> Result<ProxyNode> {
         .map_err(|e| SsconvError::InvalidProxyLink(format!("ssr password base64: {e}")))?;
     let port: u16 = port_str
         .parse()
-        .map_err(|_| SsconvError::InvalidProxyLink(format!("ssr: bad port: {port_str}")))?;
+        .map_err(|_| SsconvError::InvalidProxyLink("ssr: bad port".into()))?;
 
     // Parse optional query params
     let mut name = format!("{server}:{port}");
@@ -1027,6 +1213,7 @@ fn parse_ssr_link(link: &str) -> Result<ProxyNode> {
             obfs_param,
             udp: Some(true),
         }),
+        full: None,
     })
 }
 
@@ -1063,6 +1250,7 @@ fn parse_anytls_link(link: &str) -> Result<ProxyNode> {
     Ok(ProxyNode {
         name,
         protocol: ProxyProtocol::AnyTls(Box::new(ProxyMappingConfig { value: map })),
+        full: Some(tls_extras(&params)),
     })
 }
 
@@ -1121,9 +1309,15 @@ fn parse_hysteria_link(link: &str) -> Result<ProxyNode> {
         map.remove(serde_yaml::Value::String("obfsParam".into()));
     }
 
+    let mut extras = hysteria_extras(&params);
+    if let Some(auth) = given(&params, "auth") {
+        insert_yaml_str(&mut extras, "auth-str", auth);
+    }
+
     Ok(ProxyNode {
         name,
         protocol: ProxyProtocol::Hysteria(Box::new(ProxyMappingConfig { value: map })),
+        full: Some(extras),
     })
 }
 
@@ -1180,6 +1374,7 @@ fn parse_hysteria2_link(link: &str) -> Result<ProxyNode> {
     Ok(ProxyNode {
         name,
         protocol: ProxyProtocol::Raw { value: map },
+        full: Some(hysteria_extras(&params)),
     })
 }
 
@@ -1242,6 +1437,13 @@ fn parse_tuic_link(link: &str) -> Result<ProxyNode> {
             None
         };
 
+    let mut extras = tls_extras(&params);
+    for key in ["disable-sni", "reduce-rtt"] {
+        if let Some(value) = given(&params, key) {
+            insert_yaml_bool(&mut extras, key, parse_bool_literal(value));
+        }
+    }
+
     Ok(ProxyNode {
         name: fragment.unwrap_or_else(|| format!("{server}:{port}")),
         protocol: ProxyProtocol::Tuic(TuicConfig {
@@ -1258,6 +1460,7 @@ fn parse_tuic_link(link: &str) -> Result<ProxyNode> {
             skip_cert_verify,
             udp: Some(true),
         }),
+        full: Some(extras),
     })
 }
 
@@ -1293,6 +1496,19 @@ fn parse_socks5_link(link: &str) -> Result<ProxyNode> {
     let host_port = strip_uri_path(host_part);
     let (server, port) = parse_host_port(host_port)?;
 
+    // v2rayN writes `socks://BASE64(user:pass)@host:port`.
+    let extras = match (&username, &password) {
+        (Some(encoded), None) => decode_base64_flexible(encoded).ok(),
+        _ => None,
+    }
+    .and_then(|login| {
+        let (username, password) = login.split_once(':')?;
+        let mut extras = serde_yaml::Mapping::new();
+        insert_yaml_str(&mut extras, "username", username);
+        insert_yaml_str(&mut extras, "password", password);
+        Some(extras)
+    });
+
     Ok(ProxyNode {
         name: fragment.unwrap_or_else(|| format!("{server}:{port}")),
         protocol: ProxyProtocol::Socks5(Socks5Config {
@@ -1305,6 +1521,7 @@ fn parse_socks5_link(link: &str) -> Result<ProxyNode> {
             skip_cert_verify: None,
             udp: Some(true),
         }),
+        full: extras,
     })
 }
 
@@ -1350,7 +1567,351 @@ fn parse_http_proxy_link(link: &str) -> Result<ProxyNode> {
             sni: None,
             skip_cert_verify: None,
         }),
+        full: None,
     })
+}
+
+// ===========================================================================
+// Link options the typed configs have no field for, under their Clash names (`ProxyNode::full`)
+// ===========================================================================
+
+/// A parameter that is there and not empty
+fn given<'a>(params: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    params
+        .get(key)
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+fn yaml_list(text: &str) -> serde_yaml::Value {
+    text.split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>()
+        .into()
+}
+
+/// Options that mean the same in the links of all protocols
+fn tls_extras(params: &BTreeMap<String, String>) -> serde_yaml::Mapping {
+    let mut map = serde_yaml::Mapping::new();
+    if let Some(value) = given(params, "fp") {
+        insert_yaml_str(&mut map, "client-fingerprint", value);
+    }
+    if let Some(pin) = ["pcs", "pinSHA256", "hpkp"]
+        .iter()
+        .find_map(|key| given(params, key))
+    {
+        insert_yaml_str(&mut map, "fingerprint", pin);
+    }
+    // The name to check the certificate against, if it is not the SNI
+    if let Some(value) = given(params, "vcn") {
+        insert_yaml_str(&mut map, "name-cert-verify", value);
+    }
+    if let Some(value) = given(params, "alpn") {
+        map.insert("alpn".into(), yaml_list(value));
+    }
+    let insecure: Vec<bool> = [
+        "insecure",
+        "allowInsecure",
+        "allow_insecure",
+        "skip-cert-verify",
+    ]
+    .iter()
+    .filter_map(|key| given(params, key))
+    .map(parse_bool_literal)
+    .collect();
+    if !insecure.is_empty() {
+        insert_yaml_bool(&mut map, "skip-cert-verify", insecure.contains(&true));
+    }
+    map
+}
+
+fn hysteria_extras(params: &BTreeMap<String, String>) -> serde_yaml::Mapping {
+    let mut map = tls_extras(params);
+    if let Some(ports) = given(params, "ports") {
+        insert_yaml_str(&mut map, "ports", ports);
+    }
+    for (key, name) in [
+        ("peer", "sni"),
+        ("upmbps", "up"),
+        ("downmbps", "down"),
+        ("mport", "ports"),
+    ] {
+        if given(params, name).is_none()
+            && let Some(value) = given(params, key)
+        {
+            insert_yaml_str(&mut map, name, value);
+        }
+    }
+    map
+}
+
+fn ss_link_extras(params: &BTreeMap<String, String>) -> Option<serde_yaml::Mapping> {
+    let udp_over_tcp = ["udp-over-tcp", "uot"]
+        .iter()
+        .any(|key| given(params, key).is_some_and(parse_bool_literal));
+    udp_over_tcp.then(|| {
+        let mut map = serde_yaml::Mapping::new();
+        insert_yaml_bool(&mut map, "udp-over-tcp", true);
+        map
+    })
+}
+
+/// The JSON of a `vmess://` link with the parameter names of the other links
+fn vmess_params(json: &serde_json::Value) -> BTreeMap<String, String> {
+    let mut params = BTreeMap::new();
+    for (key, value) in json.as_object().into_iter().flatten() {
+        let value = match value {
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Number(number) => number.to_string(),
+            serde_json::Value::Bool(flag) => flag.to_string(),
+            serde_json::Value::Array(items) => {
+                let items: Vec<&str> = items.iter().filter_map(|item| item.as_str()).collect();
+                items.join(",")
+            }
+            // `extra` of xhttp
+            serde_json::Value::Object(_) => value.to_string(),
+            serde_json::Value::Null => continue,
+        };
+        let key = match key.as_str() {
+            "net" => "type",
+            "type" => "headerType",
+            "tls" => "security",
+            key => key,
+        };
+        params.insert(key.to_string(), value);
+    }
+    if given(&params, "type") == Some("grpc")
+        && let Some(path) = params.remove("path")
+    {
+        params.insert("serviceName".into(), path);
+    }
+    params
+}
+
+/// TLS, REALITY and transport options of VLESS, VMess and Trojan links
+fn link_extras(params: &BTreeMap<String, String>) -> serde_yaml::Mapping {
+    let mut map = tls_extras(params);
+
+    if given(params, "security") == Some("reality")
+        && let Some(key) = given(params, "pbk")
+    {
+        let mut reality = serde_yaml::Mapping::new();
+        insert_yaml_str(&mut reality, "public-key", key);
+        for (key, name) in [("sid", "short-id"), ("spx", "spider-x")] {
+            if let Some(value) = given(params, key) {
+                insert_yaml_str(&mut reality, name, value);
+            }
+        }
+        if let Some(mlkem) = REALITY_MLKEM_KEYS
+            .iter()
+            .find_map(|key| parse_explicit_bool(given(params, key)?))
+        {
+            insert_yaml_bool(&mut reality, REALITY_MLKEM_KEYS[0], mlkem);
+        }
+        map.insert("reality-opts".into(), reality.into());
+        insert_yaml_bool(&mut map, "tls", true);
+        if let Some(name) = given(params, "sni") {
+            insert_yaml_str(&mut map, "servername", name);
+        }
+    }
+
+    let network = given(params, "type").unwrap_or("tcp").to_ascii_lowercase();
+    let header = given(params, "headerType");
+    let host = given(params, "host");
+    let path = given(params, "path");
+    let mut options = serde_yaml::Mapping::new();
+    let network = match network.as_str() {
+        "tcp" | "raw" if header == Some("http") => {
+            insert_yaml_str(&mut options, "method", "GET");
+            if let Some(path) = path {
+                options.insert("path".into(), yaml_list(path));
+            }
+            if let Some(host) = host {
+                let mut headers = serde_yaml::Mapping::new();
+                headers.insert("Host".into(), yaml_list(host));
+                options.insert("headers".into(), headers.into());
+            }
+            "http"
+        }
+        "raw" => "tcp",
+        "h2" | "http" => {
+            if let Some(host) = host {
+                options.insert("host".into(), yaml_list(host));
+            }
+            if let Some(path) = path {
+                insert_yaml_str(&mut options, "path", path);
+            }
+            "h2"
+        }
+        "ws" | "httpupgrade" => {
+            if let Some(path) = path {
+                insert_yaml_str(&mut options, "path", path);
+            }
+            if let Some(host) = host {
+                let mut headers = serde_yaml::Mapping::new();
+                insert_yaml_str(&mut headers, "Host", host);
+                options.insert("headers".into(), headers.into());
+            }
+            let early_data = given(params, "ed").and_then(|size| size.parse().ok());
+            if network == "httpupgrade" {
+                insert_yaml_bool(&mut options, "v2ray-http-upgrade", true);
+                if early_data.is_some() {
+                    insert_yaml_bool(&mut options, "v2ray-http-upgrade-fast-open", true);
+                }
+            } else if let Some(size) = early_data {
+                insert_yaml_number(&mut options, "max-early-data", size);
+                let name = given(params, "eh").unwrap_or("Sec-WebSocket-Protocol");
+                insert_yaml_str(&mut options, "early-data-header-name", name);
+            }
+            "ws"
+        }
+        "grpc" => {
+            if let Some(service) = given(params, "serviceName") {
+                insert_yaml_str(&mut options, "grpc-service-name", service);
+            }
+            "grpc"
+        }
+        "xhttp" | "splithttp" => {
+            if let Some(extra) = given(params, "extra")
+                && let Ok(extra) = serde_json::from_str(extra)
+            {
+                options = xhttp_extra(&extra);
+            }
+            // VMess links have the mode where others have the header type.
+            let mode = given(params, "mode").or(header.filter(|mode| *mode != "none"));
+            for (name, value) in [("path", path), ("host", host), ("mode", mode)] {
+                if let Some(value) = value {
+                    insert_yaml_str(&mut options, name, value);
+                }
+            }
+            "xhttp"
+        }
+        // Without a counterpart in Clash, or with no options
+        _ => return map,
+    };
+    insert_yaml_str(&mut map, "network", network);
+    // Also when empty: the path of xhttp then is the default one.
+    if !options.is_empty() || network == "xhttp" {
+        map.insert(format!("{network}-opts").into(), options.into());
+    }
+    map
+}
+
+/// Copy the fields of `json` that are not empty, renamed.
+fn copy_json_fields(
+    map: &mut serde_yaml::Mapping,
+    json: &serde_json::Value,
+    names: &[(&str, &str)],
+) {
+    for (key, name) in names {
+        let value = match json.get(key) {
+            None | Some(serde_json::Value::Null) => continue,
+            Some(serde_json::Value::String(text)) if text.is_empty() => continue,
+            Some(value) => value,
+        };
+        if !map.contains_key(name)
+            && let Ok(value) = serde_yaml::to_value(value)
+        {
+            map.insert((*name).into(), value);
+        }
+    }
+}
+
+/// Xray's `extra` object as `xhttp-opts`, with the names Mihomo gives the fields
+fn xhttp_extra(extra: &serde_json::Value) -> serde_yaml::Mapping {
+    let reuse_settings = |map: &mut serde_yaml::Mapping, xmux: Option<&serde_json::Value>| {
+        let mut reuse = serde_yaml::Mapping::new();
+        copy_json_fields(
+            &mut reuse,
+            xmux.unwrap_or(&serde_json::Value::Null),
+            &[
+                ("maxConnections", "max-connections"),
+                ("maxConcurrency", "max-concurrency"),
+                ("cMaxReuseTimes", "c-max-reuse-times"),
+                ("hMaxRequestTimes", "h-max-request-times"),
+                ("hMaxReusableSecs", "h-max-reusable-secs"),
+                ("hKeepAlivePeriod", "h-keep-alive-period"),
+            ],
+        );
+        if !reuse.is_empty() {
+            map.insert("reuse-settings".into(), reuse.into());
+        }
+    };
+
+    let mut options = serde_yaml::Mapping::new();
+    copy_json_fields(
+        &mut options,
+        extra,
+        &[
+            ("headers", "headers"),
+            ("noGRPCHeader", "no-grpc-header"),
+            ("xPaddingBytes", "x-padding-bytes"),
+            ("xPaddingObfsMode", "x-padding-obfs-mode"),
+            ("xPaddingKey", "x-padding-key"),
+            ("xPaddingHeader", "x-padding-header"),
+            ("xPaddingPlacement", "x-padding-placement"),
+            ("xPaddingMethod", "x-padding-method"),
+            ("uplinkHTTPMethod", "uplink-http-method"),
+            ("sessionIDPlacement", "session-placement"),
+            ("sessionPlacement", "session-placement"),
+            ("sessionIDKey", "session-key"),
+            ("sessionKey", "session-key"),
+            ("sessionIDTable", "session-table"),
+            ("sessionIDLength", "session-length"),
+            ("seqPlacement", "seq-placement"),
+            ("seqKey", "seq-key"),
+            ("uplinkDataPlacement", "uplink-data-placement"),
+            ("uplinkDataKey", "uplink-data-key"),
+            ("uplinkChunkSize", "uplink-chunk-size"),
+            ("scMaxEachPostBytes", "sc-max-each-post-bytes"),
+            ("scMinPostsIntervalMs", "sc-min-posts-interval-ms"),
+        ],
+    );
+    reuse_settings(&mut options, extra.get("xmux"));
+
+    if let Some(download) = extra.get("downloadSettings").filter(|d| d.is_object()) {
+        let mut settings = serde_yaml::Mapping::new();
+        let part = |key: &str| download.get(key).unwrap_or(&serde_json::Value::Null);
+        copy_json_fields(
+            &mut settings,
+            download,
+            &[("address", "server"), ("port", "port")],
+        );
+        let security = part("security").as_str().unwrap_or_default();
+        if matches!(security, "tls" | "reality") {
+            insert_yaml_bool(&mut settings, "tls", true);
+            let tls = part(&format!("{security}Settings"));
+            copy_json_fields(
+                &mut settings,
+                tls,
+                &[
+                    ("serverName", "servername"),
+                    ("fingerprint", "client-fingerprint"),
+                    ("alpn", "alpn"),
+                    ("allowInsecure", "skip-cert-verify"),
+                ],
+            );
+            let mut reality = serde_yaml::Mapping::new();
+            copy_json_fields(
+                &mut reality,
+                part("realitySettings"),
+                &[("publicKey", "public-key"), ("shortId", "short-id")],
+            );
+            if !reality.is_empty() {
+                settings.insert("reality-opts".into(), reality.into());
+            }
+        }
+        let xhttp = part("xhttpSettings");
+        copy_json_fields(
+            &mut settings,
+            xhttp,
+            &[("path", "path"), ("host", "host"), ("headers", "headers")],
+        );
+        reuse_settings(&mut settings, xhttp.pointer("/extra/xmux"));
+        options.insert("download-settings".into(), settings.into());
+    }
+    options
 }
 
 // ===========================================================================
@@ -1539,7 +2100,7 @@ fn parse_hysteria2_host_ports(s: &str) -> Result<(String, u16, Option<String>)> 
         }
         let port_spec = rest
             .strip_prefix(':')
-            .ok_or_else(|| SsconvError::InvalidProxyLink(format!("bad host/port in: {s}")))?;
+            .ok_or_else(|| SsconvError::InvalidProxyLink("hy2: bad host or port".into()))?;
         let (port, ports) = parse_hysteria2_port_spec(port_spec)?;
         return Ok((host.to_string(), port, ports));
     }
@@ -1570,18 +2131,14 @@ fn parse_hysteria2_port_spec(port_spec: &str) -> Result<(u16, Option<String>)> {
     for part in port_spec.split(',') {
         let part = part.trim();
         if part.is_empty() {
-            return Err(SsconvError::InvalidProxyLink(format!(
-                "bad hy2 ports: {port_spec}"
-            )));
+            return Err(SsconvError::InvalidProxyLink("hy2: bad port list".into()));
         }
         let port = if let Some((start, end)) = part.split_once('-') {
             uses_hopping = true;
             let start = parse_u16_port(start)?;
             let end = parse_u16_port(end)?;
             if start > end {
-                return Err(SsconvError::InvalidProxyLink(format!(
-                    "bad hy2 port range: {part}"
-                )));
+                return Err(SsconvError::InvalidProxyLink("hy2: bad port range".into()));
             }
             start
         } else {
@@ -1601,11 +2158,11 @@ fn parse_hysteria2_port_spec(port_spec: &str) -> Result<(u16, Option<String>)> {
 }
 
 fn parse_u16_port(s: &str) -> Result<u16> {
-    let port: u16 = s
-        .parse()
-        .map_err(|_| SsconvError::InvalidProxyLink(format!("bad port: {s}")))?;
+    let port: u16 = s.parse().map_err(|_| {
+        SsconvError::InvalidProxyLink("port is not a number from 1 to 65535".into())
+    })?;
     if port == 0 {
-        return Err(SsconvError::InvalidProxyLink("bad port: 0".into()));
+        return Err(SsconvError::InvalidProxyLink("port must not be 0".into()));
     }
     Ok(port)
 }
@@ -1637,9 +2194,9 @@ fn parse_host_port(s: &str) -> Result<(String, u16)> {
     }
     let (host, port_str) = s
         .rsplit_once(':')
-        .ok_or_else(|| SsconvError::InvalidProxyLink(format!("no port in: {s}")))?;
+        .ok_or_else(|| SsconvError::InvalidProxyLink("no port".into()))?;
     if host.is_empty() {
-        return Err(SsconvError::InvalidProxyLink(format!("empty host in: {s}")));
+        return Err(SsconvError::InvalidProxyLink("empty host".into()));
     }
     let port = parse_u16_port(port_str)?;
     Ok((host.to_string(), port))
@@ -1698,8 +2255,7 @@ fn decode_base64_flexible(input: &str) -> std::result::Result<String, String> {
     {
         return Ok(s);
     }
-    let preview: String = input.chars().take(32).collect();
-    Err(format!("failed to decode base64: {preview}"))
+    Err("not valid base64 text".into())
 }
 
 fn url_decode(s: &str) -> String {
@@ -1751,7 +2307,7 @@ fn parse_json_port(json: &serde_json::Value, key: &str) -> Result<u16> {
             .as_u64()
             .and_then(|p| u16::try_from(p).ok())
             .filter(|&p| p > 0)
-            .ok_or_else(|| SsconvError::InvalidProxyLink(format!("bad {key}: {n}"))),
+            .ok_or_else(|| SsconvError::InvalidProxyLink(format!("bad {key}"))),
         serde_json::Value::String(s) => parse_u16_port(s.trim()),
         _ => Err(SsconvError::InvalidProxyLink(format!("bad {key} type"))),
     }
@@ -2433,5 +2989,134 @@ proxies:
             Some("2001:db8::1")
         );
         assert_eq!(value.get("port").and_then(|v| v.as_u64()), Some(443));
+    }
+
+    #[test]
+    fn test_link_errors_do_not_quote_the_link() {
+        let base64 = |text: &str| URL_SAFE_NO_PAD.encode(text);
+        for link in [
+            "SECRET".to_string(),
+            "SECRET://x".into(),
+            "ss://SECRET".into(),
+            "ss://SECRET!@h:1".into(),
+            "trojan://SECRET".into(),
+            "trojan://SECRET@SECRET".into(),
+            "trojan://SECRET@h:SECRET".into(),
+            "trojan://SECRET@:443".into(),
+            "vless://SECRET@SECRET?x=SECRET".into(),
+            "tuic://SECRET@h:1".into(),
+            "hy2://SECRET@h:SECRET".into(),
+            "hy2://SECRET@h:1-SECRET".into(),
+            "hy2://SECRET@h:9-8,SECRET".into(),
+            "hy2://SECRET@h:1,,2".into(),
+            "hy2://SECRET@[::1]SECRET".into(),
+            "anytls://SECRET".into(),
+            "vmess://SECRET".into(),
+            format!(
+                "vmess://{}",
+                base64("{\"add\": \"h\", \"port\": \"SECRET\"}")
+            ),
+            format!("vmess://{}", base64("{\"add\": \"h\", SECRET")),
+            "ssr://SECRET".into(),
+            format!("ssr://{}", base64("h:SECRET:p:m:o:cHc")),
+            format!("ssr://{}", base64("h:1:p:m:o:SECRET!")),
+        ] {
+            let err = parse_proxy_link(&link).expect_err(&link).to_string();
+            assert!(!err.contains("SECRET"), "{link}: {err}");
+        }
+    }
+
+    /// Lists and maps at `YAML_TEXT_KEYS`, in other parts of the config and in a broken node, do not
+    /// keep the other nodes from getting their text back.
+    #[test]
+    fn test_unquoted_text_in_a_full_config() {
+        let config = r#"
+mixed-port: 7890
+authentication: ["user:12345"]
+1: an odd key
+auth: {token: [1e3]}
+dns:
+  enable: true
+  nameserver: [https://1.1.1.1/dns-query]
+  fallback-filter: {geoip: true, ipcidr: [240.0.0.0/4]}
+listeners:
+  - {name: in, type: hysteria2, port: 1, password: [a, b], users: {a: 12e4}}
+  - {name: tuic-in, type: tuic, token: [TOKEN], uuid: {id: 1}}
+proxy-providers:
+  sub: {type: http, header: {Authorization: [token 1e3]}, override: {password: {a: 1}}}
+proxies:
+  - &base {name: 1e3, type: trojan, server: a.example, port: 443, password: 0123e4}
+  - not a node
+  - {name: broken, type: trojan, server: b.example, port: 1, password: {a: 12e4}, uuid: [1]}
+  - name: reality
+    type: vless
+    server: c.example
+    port: '443'
+    uuid: b831381d-6324-4d53-ad4f-8cda48b30811
+    reality-opts: {public-key: 0x10, short-id: 12e4}
+  - {<<: *base, name: merged}
+  - name: wg
+    type: wireguard
+    server: d.example
+    port: 51820
+    private-key: ~
+    peers: [{server: e.example, port: 1, pre-shared-key: 1_0.0}, {token: true}]
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [1e3]}
+rules: [MATCH,Proxy]
+"#;
+        let nodes = parse_subscription_loosely(config).unwrap();
+        let names: Vec<&str> = nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["1e3", "broken", "reality", "merged", "wg"]);
+        let full = |index: usize| nodes[index].full.as_ref().unwrap();
+        assert_eq!(full(0)["password"], "0123e4");
+        assert_eq!(full(2)["reality-opts"]["short-id"], "12e4");
+        assert_eq!(full(2)["reality-opts"]["public-key"], "0x10");
+        assert_eq!(full(2)["port"], 443);
+        assert_eq!(full(3)["password"], "0123e4");
+        assert_eq!(full(4)["peers"][0]["pre-shared-key"], "1_0.0");
+        assert_eq!(full(4)["peers"][1]["token"], "true");
+        assert_eq!(full(4)["peers"][0]["port"], 1);
+        assert!(full(4)["private-key"].is_null());
+        // The node that is broken stays as it is.
+        assert_eq!(full(1)["uuid"][0], 1);
+    }
+
+    /// `serde_yaml` has no value for it, so one in any place made the whole file unreadable.
+    #[test]
+    fn test_numbers_above_64_bits() {
+        let config = "rule: 99999999999999999999\nproxies:\n\
+            - {name: a, type: trojan, server: h, port: 1, password: 20240101123456789012}\n\
+            - {name: b, type: trojan, server: h, port: 1, password: 0x1234567890abcdef12}\n\
+            - {name: -20240101123456789012, type: ss, server: h, port: 1, cipher: c, password: p}\n\
+            - {name: c, type: trojan, server: h, port: 99999999999999999999, password: p}\n";
+        for parse in [parse_subscription, parse_subscription_loosely] {
+            let nodes = parse(config).unwrap();
+            let names: Vec<&str> = nodes.iter().map(|node| node.name.as_str()).collect();
+            assert_eq!(names, ["a", "b", "-20240101123456789012"]);
+            let passwords: Vec<&str> = nodes
+                .iter()
+                .filter_map(|node| match &node.protocol {
+                    ProxyProtocol::Trojan(trojan) => Some(trojan.password.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(passwords, ["20240101123456789012", "0x1234567890abcdef12"]);
+        }
+    }
+
+    #[test]
+    fn test_yaml_that_is_too_large() {
+        let node = "proxies:\n- {name: a, type: trojan, server: h, port: 1, password: p}\n";
+        let deep = format!("{node}x: {}{}", "[".repeat(200_000), "]".repeat(200_000));
+        let list = |item: &str| vec![item; 2_000].join(",");
+        let aliases = format!("x: &x [{}]\ny: [{}]\n{node}", list("1"), list("*x"));
+        for text in [deep, aliases] {
+            let err = parse_subscription(&text).unwrap_err().to_string();
+            assert!(err.contains("nested too deeply"), "{err}");
+        }
+        // What is no YAML can still be a list of links.
+        let links = format!("{}\ntrojan://pw@a.example:443#a", "[".repeat(200));
+        assert_eq!(parse_subscription(&links).unwrap().len(), 1);
     }
 }

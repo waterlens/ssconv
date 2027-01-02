@@ -1,33 +1,36 @@
 use thiserror::Error;
 
+/// The texts do not say what kind of error it is, apart from that of a link, because whoever shows
+/// them has a prefix for it already, such as `invalid request: `.
 #[derive(Debug, Error)]
 pub enum SsconvError {
-    #[error("parse error: {0}")]
-    Parse(String),
-
-    #[error("invalid subscription format: {0}")]
+    #[error("{0}")]
     InvalidSubscription(String),
 
+    /// Only from `parse_proxy_link`; a list of links leaves out the bad ones
     #[error("invalid proxy link: {0}")]
     InvalidProxyLink(String),
 
-    #[error("invalid rule format: {0}")]
+    #[error("{0}")]
     InvalidRule(String),
 
-    #[error("generator error: {0}")]
+    #[error("{0}")]
     Generator(String),
 
-    #[error("invalid request: {0}")]
+    #[error("{0}")]
     InvalidRequest(String),
 
-    #[error("encoding error: {0}")]
+    #[error("{0}")]
     Encoding(String),
-
-    #[error("rule fetch failed: {source_name} — {reason}")]
-    RuleFetchFailed { source_name: String, reason: String },
-
-    #[error("rule cache miss with no fallback: {0}")]
-    RuleCacheMiss(String),
 }
 
 pub type Result<T> = std::result::Result<T, SsconvError>;
+
+/// Text from the request for an error message. A URL pasted in the wrong place may contain a token.
+pub(crate) fn quoted(text: &str) -> String {
+    if text.contains("://") {
+        "<a URL>".into()
+    } else {
+        format!("'{text}'")
+    }
+}

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ssconv - Subscription Converter</title>
-<script src="https://cdn.jsdelivr.net/npm/jquery@3/dist/jquery.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jquery@3.8.0/dist/jquery.min.js" integrity="sha384-y+mmtWM/UTOfSHNDviSCB4KK3sjOB+d26CdhTfXdfo+iil53SyrMmplvPuHHGfaD" crossorigin="anonymous"></script>
 <style>
 :root, [data-theme="light"] {
   --bg:#f6f8fa; --surface:#fff; --surface2:#f0f2f5;
@@ -37,8 +37,11 @@ input[type="text"],input[type="search"],input[type="url"],input[type="password"]
 textarea{min-height:72px;resize:vertical;line-height:1.4}
 input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+input:disabled,select:disabled,.ts-chk:has(:disabled) label{opacity:.5;cursor:default}
 .fr{margin-bottom:10px} .fri{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px} .fri>*{flex:1 1 150px;min-width:0}
-.cfg{display:grid;grid-template-columns:1fr 1fr;gap:14px} .cfg>*{min-width:0}
+/* Equal heights: the subscriptions or the output box take what the other panel has more */
+.cfg{display:grid;grid-template-columns:1fr 1fr;gap:14px} .cfg>*{display:flex;flex-direction:column;min-width:0;container-type:inline-size}
+.grow{display:flex;flex:1 0 auto;flex-direction:column} .grow textarea{flex:1 0 auto;max-height:420px}
 @media(max-width:760px){.cfg{grid-template-columns:minmax(0,1fr);gap:0}}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:5px 12px;border:1px solid var(--border);border-radius:6px;background:var(--surface2);color:var(--text);font-size:.78rem;cursor:pointer;font-family:inherit;white-space:nowrap;transition:border-color .15s,color .15s}
 .btn:hover{border-color:var(--accent);color:var(--accent)}
@@ -46,7 +49,8 @@ input:focus,textarea:focus,select:focus{border-color:var(--accent)}
 .btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn-sm{padding:3px 8px;font-size:.72rem}
 .btn-danger{color:var(--danger)}
-.btn-copy.copied{border-color:var(--accent2);color:var(--accent2)}
+.btn-copy,#pvCopy{display:inline-grid;gap:0} .btn-copy::after,#pvCopy::after{content:'Copied!';height:0;overflow:hidden;visibility:hidden} /* as wide as its widest text */
+.copied{border-color:var(--accent2);color:var(--accent2)}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .mono{font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace}
 
@@ -187,10 +191,44 @@ label.src{cursor:pointer}
 @media(min-width:701px){.ts-grid .ts-chk{align-self:end;min-height:32px}} /* level with the input beside it */
 .fri>.ts-chk{flex:0 1 auto;align-self:end;min-height:32px}
 
-.ob{position:relative;margin-bottom:10px}
-.ob pre{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:10px 12px;padding-right:60px;font-size:.74rem;font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow-y:auto;color:var(--text);line-height:1.5}
-.ob .btn-copy{position:absolute;top:6px;right:6px}
-.ol{font-size:.72rem;color:var(--text2);margin-bottom:3px;font-weight:500}
+.ob{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:8px 12px;font-size:.74rem;overflow-y:auto;white-space:pre-wrap;word-break:break-all;color:var(--text);line-height:1.5}
+.ol{display:flex;flex:none;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;margin-bottom:4px;font-size:.78rem;color:var(--text2);font-weight:500} .ol>:first-child{margin-right:auto}
+.tabs{display:flex}
+.tabs .btn{margin-left:-1px;border-radius:0} .tabs .btn:first-child{margin:0;border-radius:6px 0 0 6px} .tabs .btn:last-child{border-radius:0 6px 6px 0}
+.tabs .btn:hover,.tabs .btn:focus-visible{z-index:1}
+.tabs [aria-selected="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+@container(max-width:345px){.btn-sm{padding:3px 4px}}
+/* The height does not depend on what is inside: a longer text scrolls, a status takes its room from the box */
+#out{flex:1 1 142px;min-height:142px} #out,#urls{display:flex;flex-direction:column} #urls,#urls .ob{flex:1 1 0;min-height:0}
+@media(max-width:760px){#out:has(#urls:not([hidden])){flex-basis:250px}}
+#linkMsg{flex:none;max-height:4.6em;overflow-y:auto}
+#out .empty,#pvInfo.box{display:flex;flex:1;align-items:safe center;justify-content:center;border:1px solid var(--border);border-radius:6px;background:var(--surface2)}
+
+/* Short link */
+#linkHave details{position:relative;margin-top:4px} #linkHave .acts{margin-top:4px} #linkHave details[open]+.acts{margin-top:8px}
+#linkHave summary{font-size:.78rem;font-weight:500;line-height:24px;color:var(--text2);cursor:pointer}
+#linkHave summary:hover{color:var(--accent)}
+#linkHave details .ob{margin-top:4px} #linkHave details .btn-copy{position:absolute;top:0;right:0}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.msg{margin-top:6px;font-size:.78rem;color:var(--text2);overflow-wrap:anywhere}
+.msg:empty{display:none}
+.msg.bad{color:var(--danger)}
+#linkHave{margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border)}
+
+/* Dialogs */
+dialog{width:min(900px,calc(100vw - 20px));max-width:none;max-height:calc(100dvh - 20px);margin:auto;padding:14px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
+dialog[open]{display:flex;flex-direction:column}
+dialog::backdrop{background:var(--bg);opacity:.75}
+dialog .sel-hdr{flex-wrap:nowrap} dialog .acts{justify-content:flex-end}
+dialog .msg{margin:0 0 8px;white-space:pre-wrap}
+#previewDlg{height:min(900px,calc(100dvh - 20px))}
+#pvInfo.box{margin:0;padding:14px;overflow:auto}
+dialog.small{width:min(420px,calc(100vw - 20px))}
+#askText{overflow-wrap:anywhere;white-space:pre-line}
+#qrDlg{width:min(560px,calc(100vw - 20px))}
+#pvWarn{flex:none;max-height:25vh;margin-bottom:8px;padding-left:18px;overflow:auto;font-size:.78rem;color:var(--warn);overflow-wrap:anywhere}
+#pvText{flex:1 1 0;min-height:80px;padding:10px 12px;overflow:auto;border:1px solid var(--border);border-radius:6px;background:var(--surface2);font-size:.74rem;line-height:1.5;white-space:pre}
+#qrCode svg{display:block;width:min(100%,calc(100dvh - 140px));margin:auto;border-radius:6px}
 </style>
 </head>
 <body>
@@ -204,7 +242,7 @@ label.src{cursor:pointer}
   </div>
   <form class="custom" id="importForm" hidden>
     <div class="row">
-      <input type="text" id="importInput" placeholder="Paste an ssconv /convert URL (?q=... or query params), q token, or JSON" aria-label="URL, q token, or JSON to import" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="importMsg">
+      <input type="text" id="importInput" placeholder="Paste a /convert URL, edit link, q token, or JSON" aria-label="URL, edit link, q token, or JSON to import" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="importMsg">
       <button type="submit" class="btn">Apply</button>
     </div>
     <p id="importMsg" role="status" hidden></p>
@@ -259,36 +297,95 @@ label.src{cursor:pointer}
   <div class="cfg">
     <div class="panel">
       <h2>Configuration</h2>
-      <div class="fr"><label for="subUrl">Subscription Source(s) (pipe or newline separated)</label><textarea id="subUrl" placeholder="https://example.com/your-subscription-url&#10;hysteria2://host:443/?password=secret"></textarea></div>
+      <div class="fr grow"><label for="subUrl">Subscription Source(s) (pipe or newline separated)</label><textarea id="subUrl" placeholder="https://example.com/your-subscription-url&#10;hysteria2://host:443/?password=secret" aria-describedby="subNote"></textarea><p class="msg bad" id="subNote" role="status"></p></div>
       <div class="fri">
+        <div><label for="target">Target</label><select id="target"><option value="clash">Clash / Mihomo</option><option value="sing-box">sing-box</option><option value="v2ray">V2Ray / Xray</option></select></div>
         <div><label for="finalPolicy">Final Policy</label><select id="finalPolicy"><option value="Proxy">Proxy</option><option value="DIRECT">DIRECT</option><option value="REJECT">REJECT</option></select></div>
+      </div>
+      <div class="fri">
         <div><label for="mode">Rule Mode</label><select id="mode"><option value="provider">Provider (default)</option><option value="mrs">MRS Provider (low memory)</option><option value="inline">Inline</option></select></div>
-      </div>
-      <div class="fri">
         <div><label for="dnsMode">DNS Mode</label><select id="dnsMode"><option value="fake-ip">fake-ip</option><option value="redir-host">redir-host</option></select></div>
-        <div><label for="ipv6Mode">IPv6 Mode</label><select id="ipv6Mode" title="Rule-based: IPv6 follows the rules. Strict Block: IPv6 is rejected. Unrestricted: fake-ip also returns IPv6 addresses."><option value="rule-based">Rule-based (default)</option><option value="strict-block">Strict Block</option><option value="unrestricted">Unrestricted</option></select></div>
       </div>
       <div class="fri">
+        <div><label for="ipv6Mode">IPv6 Mode</label><select id="ipv6Mode" title="Rule-based: IPv6 follows the rules. Strict Block: IPv6 is rejected. Unrestricted: fake-ip also returns IPv6 addresses."><option value="rule-based">Rule-based (default)</option><option value="strict-block">Strict Block</option><option value="unrestricted">Unrestricted</option></select></div>
         <div><label for="backendUrl">Backend Base URL</label><input type="url" id="backendUrl" placeholder="http://127.0.0.1:7694"></div>
-        <div class="ts-chk" title="Adds support-x25519mlkem768: true to VLESS REALITY nodes, for servers on Xray v26 and later. A value from the subscription is kept."><input type="checkbox" id="realityMlkem" title="Adds support-x25519mlkem768: true to VLESS REALITY nodes, for servers on Xray v26 and later. A value from the subscription is kept." checked><label for="realityMlkem">REALITY X25519MLKEM768</label></div>
       </div>
+      <div class="ts-chk" title="Adds support-x25519mlkem768: true to VLESS REALITY nodes, for servers on Xray v26 and later. A value from the subscription is kept."><input type="checkbox" id="realityMlkem" title="Adds support-x25519mlkem768: true to VLESS REALITY nodes, for servers on Xray v26 and later. A value from the subscription is kept." checked><label for="realityMlkem">REALITY X25519MLKEM768</label></div>
       <div class="fnote" id="modeNote" hidden></div>
     </div>
     <div class="panel">
-      <h2>Generated Output</h2>
-      <div id="out"><p class="empty">Enter a subscription URL or select rules.</p></div>
+      <div class="sel-hdr">
+        <h2 id="outTitle" tabindex="-1">Generated Output</h2>
+        <div class="sel-actions">
+          <button type="button" class="btn btn-sm" id="linkCreate">Create short link</button>
+          <button type="button" class="btn btn-sm" id="preview">Preview</button>
+        </div>
+      </div>
+      <div id="linkHave" hidden>
+        <div class="ol"><span>Short link</span><button type="button" class="btn btn-sm" data-qr="oS" aria-label="QR code: Short link">QR code</button><button type="button" class="btn btn-sm btn-copy" data-target="oS" title="Copy: Short link" aria-label="Copy: Short link">Copy</button></div>
+        <pre class="ob mono" id="oS"></pre>
+        <details id="linkEdit"><summary>Edit link (private)</summary>
+          <button type="button" class="btn btn-sm btn-copy" data-target="oE" title="Copy: Edit link" aria-label="Copy: Edit link">Copy</button>
+          <pre class="ob mono" id="oE"></pre>
+        </details>
+        <div class="acts">
+          <button type="button" class="btn btn-sm" id="linkSave">Save changes</button>
+          <button type="button" class="btn btn-sm" id="linkStop">Stop editing</button>
+          <button type="button" class="btn btn-sm btn-danger" id="linkDelete">Delete</button>
+        </div>
+      </div>
+      <div id="out">
+        <p class="empty">Enter a subscription URL or select rules.</p>
+        <div id="urls" hidden>
+          <div class="ol">
+            <div class="tabs" role="tablist" aria-label="Output">
+              <button type="button" class="btn btn-sm" role="tab" id="tabQ" aria-controls="oQ">Encoded URL</button>
+              <button type="button" class="btn btn-sm" role="tab" id="tabU" aria-controls="oU">Query URL</button>
+              <button type="button" class="btn btn-sm" role="tab" id="tabC" aria-controls="oC">CLI</button>
+            </div>
+            <div class="sel-actions">
+              <button type="button" class="btn btn-sm" data-qr>QR code</button>
+              <button type="button" class="btn btn-sm btn-copy" data-target>Copy</button>
+            </div>
+          </div>
+          <pre class="ob mono" role="tabpanel" id="oQ" aria-labelledby="tabQ" tabindex="0"></pre>
+          <pre class="ob mono" role="tabpanel" id="oU" aria-labelledby="tabU" tabindex="0"></pre>
+          <pre class="ob mono" role="tabpanel" id="oC" aria-labelledby="tabC" tabindex="0"></pre>
+        </div>
+        <p class="msg" id="linkMsg" role="status"></p>
+      </div>
     </div>
   </div>
 
   <div class="panel" id="tsPanel">
     <div class="sel-hdr">
-      <h2>Tailscale Outbounds</h2>
-      <button class="btn btn-sm" id="tsAdd">+ Add Tailscale</button>
+      <h2 id="tsTitle" tabindex="-1">Tailscale Outbounds</h2>
+      <button type="button" class="btn btn-sm" id="tsAdd">+ Add Tailscale</button>
     </div>
     <div class="fnote">Auth keys are stored in localStorage and included in generated URLs.</div>
     <div id="tsList"></div>
   </div>
 </div>
+
+<dialog id="previewDlg" aria-labelledby="pvTitle">
+  <div class="sel-hdr"><h2 id="pvTitle">Preview</h2><button type="button" class="btn btn-sm" data-close>Close</button></div>
+  <p class="msg" id="pvInfo" role="status"></p>
+  <ul id="pvWarn" aria-label="Warnings" hidden></ul>
+  <pre class="mono" id="pvText" tabindex="0" role="region" aria-label="Config" hidden></pre>
+  <div class="acts">
+    <button type="button" class="btn" id="pvCopy">Copy</button>
+    <button type="button" class="btn" id="pvSave">Download</button>
+  </div>
+</dialog>
+<dialog class="small" id="qrDlg" aria-labelledby="qrTitle">
+  <div class="sel-hdr"><h2 id="qrTitle">QR code</h2><button type="button" class="btn btn-sm" data-close>Close</button></div>
+  <p class="msg bad" id="qrNote"></p>
+  <div id="qrCode"></div>
+</dialog>
+<dialog class="small" id="askDlg" aria-labelledby="askText">
+  <p id="askText"></p>
+  <form method="dialog" class="acts"><button class="btn" value="no">Cancel</button><button class="btn" id="askYes" value="yes"></button></form>
+</dialog>
 
 <script>
 const PARTS=['site','ip'];            // Site = geosite domains, IP = geoip/asn ranges
@@ -297,6 +394,18 @@ const POLICIES=['Proxy','DIRECT','REJECT'];
 const RARE_POLICIES=['Auto','REJECT-DROP','PASS']; // valid too, but only offered where an import uses one
 const MAX_SOURCES=100;                // the backend's MAX_RULE_SETS_PER_REQUEST
 const STATE_KEY='ssconv-state-v2', OLD_STATE_KEY='ssconv-state-v1';
+
+const TARGETS={
+  clash:{name:'Clash',format:'YAML',file:'ssconv-clash.yaml'},
+  'sing-box':{name:'sing-box 1.14+',format:'JSON',file:'ssconv-sing-box.json'},
+  v2ray:{name:'Xray',format:'JSON',file:'ssconv-v2ray.json'}
+};
+const TARGET_ALIASES={mihomo:'clash',singbox:'sing-box',xray:'v2ray'};
+// The name used here, or undefined for a target this page does not know
+function targetOf(v){
+  const name=String(v??'clash').trim().toLowerCase(),t=TARGET_ALIASES[name]??name;
+  return Object.hasOwn(TARGETS,t)?t:undefined;
+}
 
 let categories=[], catalog=new Map(), bySource=new Map(), unlisted=[];
 let selected=new Map();               // rule id -> {site, ip, policy}, in row order
@@ -431,8 +540,9 @@ function persistState(){
   if(!loaded)return; // without the catalog the selection is empty; do not save that over the real one
   const state={
     activeCat,
+    target:$('#target').val(),
     finalPolicy:$('#finalPolicy').val(),
-    mode:$('#mode').val(),
+    mode:ruleMode(),
     dnsMode:$('#dnsMode').val(),
     ipv6Mode:$('#ipv6Mode').val(),
     realityMlkem:$('#realityMlkem').prop('checked'),
@@ -474,6 +584,7 @@ function restoreSettings(s){
   if(RARE_POLICIES.includes(s.finalPolicy))offerFinal(s.finalPolicy);
   // Outbounds first: the Tailscale policy option only exists while there are some
   restoreTs(s.tailscaleOutbounds);
+  pick('#target',s.target);
   pick('#finalPolicy',s.finalPolicy);
   pick('#mode',s.mode);
   pick('#dnsMode',s.dnsMode);
@@ -492,6 +603,7 @@ $.getJSON('rulesets.json').done(d=>{
 }).always(()=>{
   // Backend URL: a saved value wins, then the page's own host, then the fallback
   if(!$('#backendUrl').val())$('#backendUrl').val(deriveBackendUrl()||DEFAULT_BACKEND);
+  link=readLink();
   if(loaded)render();
   bindEvents();gen();
 });
@@ -621,7 +733,7 @@ function parseSource(text){
     // A link to a MetaCubeX set is the same as its short name, and the short name also works in MRS mode
     const meta=/\/meta-rules-dat\b.*\/geo\/(geosite|geoip)\/(?:classical\/)?([^/]+)\.(?:yaml|list|mrs)$/i.exec(path);
     if(meta)return parseSource(meta[1]+':'+meta[2]);
-    if(/\.mrs$/i.test(url.pathname))return{error:'Custom .mrs files are not supported. Link to the .yaml or .list version instead.'};
+    if(/\.mrs$/i.test(url.pathname))return{error:'Custom .mrs files are not supported; use .yaml or .list.'};
     return{id:url.href.replace(/,/g,'%2C')}; // a comma would end the entry in the query URL
   }
   const m=/^(geosite|geoip|asn)\s*:\s*(\S+)$/i.exec(s);
@@ -882,7 +994,6 @@ function updateTsPanel(){
     $(this).find('[data-k="name"]').attr('placeholder',names[i]);
     $(this).find('.ts-rm').attr('aria-label','Remove '+names[i]);
   });
-  $('#tsAdd').prop('disabled',tsList.length>=TS_MAX);
 }
 
 // Cards are only ever appended or removed, so typing never loses focus
@@ -913,7 +1024,7 @@ function addTsCard(o){
         tsList.splice(tsList.indexOf(o),1);
         $card.remove();
         tsCountChanged();
-        $('#tsAdd').trigger('focus');
+        $($('#tsAdd').prop('disabled')?'#tsTitle':'#tsAdd').trigger('focus');
       })),
     $('<div>',{class:'ts-grid'}).append(
       text('name','Name','tailscale'),
@@ -962,31 +1073,39 @@ function tsSpec(e){
   return Object.entries(e).map(([k,v])=>k.replace(/_/g,'-')+'='+(Array.isArray(v)?v.join('|'):v)).join(',');
 }
 
-// Rule mode note — only show when non-default
+// jQuery's val() gives nothing for a disabled option, and MRS is one with sing-box
+const ruleMode=()=>$('#mode')[0].value;
+
+// Switches off what the target ignores; the note is only for warnings
 function updateNote(){
-  const mode=$('#mode').val(),$n=$('#modeNote');
-  if(mode==='provider'){$n.prop('hidden',true).empty();return}
-  $n.prop('hidden',false);
-  if(mode==='mrs'){$n.text('Uses precompiled .mrs for geosite, geoip and asn.');return}
-  const large=emitted().filter(e=>e.rule.tooLargeToInline).map(e=>e.source);
-  $n.text('Embeds rule sets into the config.');
-  if(large.length)$n.append(' ',$('<span>',{class:'ft w'}).text(large.join(', ')),' exceeds 3 MB inline limit.');
+  const target=$('#target').val(),xray=target==='v2ray',$n=$('#modeNote').empty();
+  $('#mode,#dnsMode').prop('disabled',xray);
+  $('#mode option[value="mrs"]').prop('disabled',target==='sing-box');
+  $('#realityMlkem').prop('disabled',target!=='clash');
+  // An outbound can always be removed: its auth key is in the URLs for every target
+  $('#tsList :input').not('.ts-rm').prop('disabled',xray);
+  $('#tsAdd').prop('disabled',xray||tsList.length>=TS_MAX);
+  const large=target==='clash'&&ruleMode()==='inline'?emitted().filter(e=>e.rule.tooLargeToInline).map(e=>e.source):[];
+  $n.prop('hidden',!large.length);
+  if(large.length)$n.append($('<span>',{class:'ft w'}).text(large.join(', ')),' exceeds 3 MB inline limit.');
 }
 
 // Output
 function splitSubs(value){
   return value.split(/\r?\n|\|/).map(s=>s.trim()).filter(Boolean);
 }
+// Its token would end up in the generated URLs and the CLI command
+const isEditLink=s=>TOKEN.test(SHORT_LINK.exec(s)?.[3]??'');
 
 function opts(){
   const subUrl=$('#subUrl').val().trim();
-  const mode=$('#mode').val();
-  return{mode,dnsMode:$('#dnsMode').val(),ipv6Mode:$('#ipv6Mode').val(),realityMlkem:$('#realityMlkem').prop('checked'),inline:mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl),base:$('#backendUrl').val().trim()||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
+  const mode=ruleMode();
+  return{target:$('#target').val(),mode,dnsMode:$('#dnsMode').val(),ipv6Mode:$('#ipv6Mode').val(),realityMlkem:$('#realityMlkem').prop('checked'),inline:mode==='inline',mrs:mode==='mrs',subUrl,subs:splitSubs(subUrl).filter(s=>!isEditLink(s)),base:$('#backendUrl').val().trim().replace(/\/+$/,'')||DEFAULT_BACKEND,finalPolicy:$('#finalPolicy').val()};
 }
 
 function buildSimpleUrl(){
   const o=opts(),p=new URLSearchParams();
-  p.set('target','clash');
+  p.set('target',o.target);
   if(o.subs.length)p.set('sub',o.subs.join('|'));
   const parts=emitted().map(r=>r.source+'>'+r.policy);
   if(parts.length)p.set('rules',parts.join(','));
@@ -1002,7 +1121,7 @@ function buildSimpleUrl(){
 }
 
 function buildReqObj(){
-  const o=opts(),req={target:'clash'};
+  const o=opts(),req={target:o.target};
   if(o.subs.length)req.subscriptions=o.subs;
   const rs=emitted().map(r=>({source:r.source,policy:r.policy,...(o.inline?{inline:true}:{})}));
   if(rs.length)req.rule_sets=rs;
@@ -1022,6 +1141,7 @@ function shQuote(s){
 
 function buildCli(){
   const o=opts(),parts=['ssconv convert'];
+  if(o.target!=='clash')parts.push('  --target '+shQuote(o.target));
   o.subs.forEach(s=>parts.push('  --sub '+shQuote(s)));
   emitted().forEach(r=>{parts.push('  --rule '+shQuote(r.source+'>'+r.policy))});
   if(o.inline)parts.push('  --inline-rules');
@@ -1049,9 +1169,10 @@ async function encodeQ(req){
 // ---- Import ----
 
 const MAX_JSON=512*1024;               // the backend's MAX_DECOMPRESSED_Q_LEN
-const NOT_OURS='Not an ssconv /convert URL. Paste raw subscriptions into Subscription Source(s).';
 const REQUEST_KEYS=['subscriptions','rule_sets','final_policy','clash_options','tailscale_outbounds','tailscale','proxy_groups'];
 const QUERY_KEYS=['sub','rules','final','tailscale','dns','dns_mode','mrs','mrs_rule_providers','inline','ipv6_mode','ipv6-mode','reality_mlkem','reality-mlkem'];
+// A short link; its edit link carries the token in the fragment
+const SHORT_LINK=/^([Hh][Tt][Tt][Pp][Ss]?:\/\/[^?#]+)\/s\/([a-kmnp-z2-9]{16})\/?(?:\?[^#]*)?(?:#(.*))?$/;
 // Request fields without a control here, with the backend's defaults (a test in src/http.rs compares them)
 const FIXED_OPTIONS={
   "proxy_groups":[{"name":"Proxy","type":"select","extra_proxies":["DIRECT"]},{"name":"Auto","type":"url-test","url":"http://www.gstatic.com/generate_204","interval":300}],
@@ -1076,11 +1197,13 @@ async function decodeQ(q){
   }
 }
 
-// Reads a URL, query string, q token or JSON into {req, base}; throws an Error meant for the user
+// Reads a URL, query string, q token, JSON or edit link into {req, base, link}; throws an Error meant for the user
 async function readImport(text){
   const s=text.trim().replace(/^["'`<\u201c\u2018]+|["'`>\u201d\u2019]+$/g,'').trim();
   if(!s)throw Error('Paste a URL, q token, or JSON.');
   if(s[0]==='{')return{req:parseRequest(s)};
+  const short=SHORT_LINK.exec(s);
+  if(short)return openLink(short[1],short[2],short[3]);
   const fromQ=async q=>{
     let json;try{json=await decodeQ(q)}catch{throw Error('Invalid or truncated q token.')}
     return parseRequest(json);
@@ -1091,7 +1214,7 @@ async function readImport(text){
   if(p.has('q'))return{req:await fromQ(p.get('q')),base:url?.[1]};
   if(QUERY_KEYS.some(k=>p.has(k)))return{req:queryRequest(p),base:url?.[1]};
   if(/^[\w-]+=*$/.test(s))return{req:await fromQ(s)};
-  throw Error(NOT_OURS);
+  throw Error('Not an ssconv /convert URL.');
 }
 
 function parseRequest(json){
@@ -1109,6 +1232,8 @@ function queryRequest(p){
   const flag=v=>/^(true|1)$/i.test(v)?true:/^(false|0)$/i.test(v)?false:v?.trim()||null; // other values are reported later
   const cut=(s,at,rest)=>{const i=s.indexOf(at);return i<0?[s,rest]:[s.slice(0,i).trim(),s.slice(i+1).trim()]};
   return{
+    target:p.get('target'),
+    sing_box_version:p.get('sing_box_version')??p.get('sing-box-version'),
     subscriptions:list('sub','|'),
     rule_sets:list('rules',',').map(r=>{const [source,policy]=cut(r,'>','Proxy');return{source,policy}}),
     final_policy:p.get('final'),
@@ -1184,8 +1309,9 @@ const count=(n,what)=>n+' '+what+(n===1?'':'s');
 const plain=v=>v==null||typeof v==='object'?'':String(v);
 
 // Applies a request and never throws. The settings always apply; rules and Tailscale outbounds are each
-// taken completely or not at all, and what is not taken keeps its current state.
-function applyRequest(req,base){
+// taken completely or not at all, and what is not taken keeps its current state. With an edit link the
+// stored rules decide instead: rules from this form must not get into the link with the next save.
+function applyRequest(req,base,editing){
   const notes=[],lost=new Set(),odd=new Set(),bad=new Set(),J=JSON.stringify;
   const some=list=>list.slice(0,3).join(', ')+(list.length>3?' and '+(list.length-3)+' more':'');
   const clash=req.clash_options??{},dns=clash.dns??{};
@@ -1200,10 +1326,10 @@ function applyRequest(req,base){
     else{seen.add(id);rawRules.push({id,policy:plain(r.policy)||'Proxy'})}
   }
   // A few valid rules of a longer list would route differently, so one bad rule rejects them all
-  const rulesFailed=bad.size>0||rawRules.length>MAX_SOURCES;
+  const rulesFailed=!editing&&(bad.size>0||rawRules.length>MAX_SOURCES);
   if(bad.size){
     const legacy=[...bad].some(s=>/^(clash|surge|loon|quantumultx|shadowrocket|adguard)\s*:/i.test(s));
-    notes.push('Unsupported rule'+(bad.size>1?'s':'')+': '+some([...bad])+(legacy?' (use geosite: or geoip: instead).':'.'));
+    notes.push('Unsupported rule'+(bad.size>1?'s':'')+(editing?' (removed on save)':'')+': '+some([...bad])+(legacy?' (use geosite: or geoip: instead).':'.'));
   }else if(rulesFailed)notes.push('Too many rule sources ('+rawRules.length+', max '+MAX_SOURCES+').');
 
   const rawTs=req.tailscale_outbounds??req.tailscale??[],badTs=rawTs.findIndex(o=>!o||typeof o!=='object'||Array.isArray(o));
@@ -1215,6 +1341,9 @@ function applyRequest(req,base){
   if(req.proxy_groups&&J(req.proxy_groups.map(group))!==J(FIXED_OPTIONS.proxy_groups.map(group)))lost.add('proxy_groups');
   for(const [have,want] of [[clash,FIXED_OPTIONS.clash_options],[dns,FIXED_OPTIONS.dns]])
     Object.keys(want).forEach(k=>{if(have[k]!=null&&J(have[k])!==J(want[k]))lost.add((have===dns?'dns.':'')+k)});
+  const target=targetOf(req.target);
+  if(!target)lost.add('target');
+  if(req.sing_box_version)lost.add('sing_box_version');
   // The first value is the default
   const choice=(name,v,values)=>{
     if(v==null||values.includes(v))return v??values[0];
@@ -1246,18 +1375,20 @@ function applyRequest(req,base){
   if(inline&&mode!=='inline'&&!rulesFailed)lost.add('per-rule inline');
   const final=policyOf(plain(req.final_policy)||'DIRECT');
 
-  const rows=rowsFrom(list),keptRules=!rows.length&&selected.size>0;
+  const rows=rowsFrom(list),keptRules=!editing&&!rows.length&&selected.size>0;
   if(keptRules&&!hasTs&&[...selected.values()].some(v=>v.policy==='Tailscale'))tsReset=true;
   if(repeated&&!rulesFailed)notes.push('Dropped '+count(repeated,'repeated rule')+'.');
   if(odd.size)notes.push('Unknown policy set to Proxy: '+some([...odd])+'.');
-  if(!hasTs&&tsList.length)notes.push('Removed '+count(tsList.length,'Tailscale outbound')+'.'); // auth keys go with them
+  const removed=!hasTs&&tsList.length>0;
+  if(removed)notes.push('Removed '+count(tsList.length,'Tailscale outbound')+'.'); // auth keys go with them
   if(tsReset)notes.push('Tailscale policy set to Proxy.');
   if(list.some((r,i)=>i&&!isIp(r.id)&&isIp(list[i-1].id)))notes.push('IP rules moved after Site rules.');
   if(lost.size)notes.push('Not imported: '+[...lost].join(', ')+'.');
 
   // Outbounds first: the Tailscale policy option only exists while there are some
   if(!tsFailed)restoreTs(outbounds);
-  if(rows.length)selected=new Map(rows);
+  if(rows.length||editing)selected=new Map(rows);
+  $('#target').val(target??'clash');
   offerFinal(final);
   $('#finalPolicy').val(final);
   $('#mode').val(mode);
@@ -1268,17 +1399,20 @@ function applyRequest(req,base){
   $('#subUrl').val((req.subscriptions??[]).map(u=>plain(u).trim().replace(/\|/g,'%7C')).filter(Boolean).join('\n'));
   if(base)$('#backendUrl').val(base);
   render();gen();
-  return{notes,keptRules,outbounds:outbounds.length};
+  // exact: the form now says the same as the request
+  return{notes,keptRules,outbounds:outbounds.length,exact:!keptRules&&notes.length===+removed};
 }
 
 async function importConfig(){
   const $i=$('#importInput'),say=(msg,cls)=>$('#importMsg').prop('hidden',false).attr('class',cls||'').text(msg);
   try{
     if(!loaded)throw Error('Rule catalog not loaded.');
-    const {req,base}=await readImport($i.val()),{notes,keptRules,outbounds}=applyRequest(req,base);
+    if(SHORT_LINK.test($i.val().trim()))say('Loading\u2026');
+    const {req,base,link:opened}=await readImport($i.val()),{notes,keptRules,outbounds,exact}=applyRequest(req,base,!!opened);
+    if(opened&&!setLink({...opened,stored:exact?buildReqObj():req}))notes.push(showUnsaved());
     const done=[];
     if(!keptRules)done.push(count(selected.size,'rule'));
-    done.push(count(splitSubs($('#subUrl').val()).length,'subscription'));
+    done.push(count(opts().subs.length,'subscription'));
     if(outbounds)done.push(count(outbounds,'Tailscale outbound'));
     say(['Imported '+done.join(', ')+(keptRules?' (kept current rules)':'')+'.',...notes].join(' '),notes.length?'warn':'');
     $i.val('').attr('aria-invalid',null);
@@ -1293,40 +1427,489 @@ function toggleImport(){
   if(open)$('#importInput').attr('aria-invalid',null).trigger('focus');
 }
 
+// ---- Backend calls ----
+
+// The backend's address as links use it. Tested before anything is sent: a link that cannot be
+// read back would stay on the server without its token.
+function linkBase(text){
+  let u;try{u=new URL(text)}catch{}
+  if(!u||!isUrl(text)||/[?#\s]/.test(text)||u.username||u.password)throw Error('Invalid Backend Base URL.');
+  return u.origin+u.pathname.replace(/\/+$/,'');
+}
+
+// Sends a request and reads the whole answer; a failed connection becomes an Error meant for the user
+async function call(base,path,init){
+  base=linkBase(base);
+  const failed=e=>{
+    if(e.name==='AbortError')throw e;
+    if(e.name==='TimeoutError')throw Error(base+' did not answer in time.');
+  };
+  let r;
+  try{r=await fetch(base+path,{cache:'no-store',credentials:'omit',...init})}catch(e){
+    failed(e);
+    // The browser reports a refused page like a dead server
+    const alive=await fetch(base+'/health',{mode:'no-cors',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(5000)}).then(()=>true,()=>false);
+    throw Error(alive?base+' does not accept requests from this page.':'Could not connect to '+base+'.');
+  }
+  try{return{ok:r.ok,status:r.status,headers:r.headers,blob:await r.blob()}}catch(e){
+    failed(e);
+    throw Error('The connection to '+base+' was interrupted.');
+  }
+}
+
+// The backend explains errors in plain text; a proxy in front of it may send a web page instead
+async function errorText(r){
+  const text=/html/i.test(r.headers.get('content-type'))?'':(await r.blob.text()).trim();
+  return text.slice(0,2000)||'The backend returned HTTP '+r.status+'.';
+}
+
+// ---- Short link ----
+
+const LINK_KEY='ssconv-link-v1', TOKEN=/^[\w-]{43}$/;
+let link=null, linkBusy=false;         // link: {base, id, token, stored}, stored being the request on the server
+
+function readLink(){
+  const l=readState(LINK_KEY);
+  return l&&TOKEN.test(l.token)&&SHORT_LINK.test(l.base+'/s/'+l.id)&&l.stored&&typeof l.stored==='object'?l:null;
+}
+
+function setLink(l){
+  if(l?.id!==link?.id)$('#linkEdit').prop('open',false);
+  link=l;
+  let kept=true;
+  try{l?localStorage.setItem(LINK_KEY,JSON.stringify(l)):localStorage.removeItem(LINK_KEY)}catch{kept=false}
+  renderLink();
+  return kept;
+}
+// For a link that setLink could not store: opens the edit link and returns what to tell the user
+function showUnsaved(){
+  $('#linkEdit').prop('open',true);
+  return 'This browser could not save the edit link. Copy it now.';
+}
+const isCurrent=l=>!!link&&link.id===l.id&&link.base===l.base; // another tab may have switched links meanwhile
+// Another tab may have created or deleted it: writing over that would lose an edit token
+window.addEventListener('storage',e=>{if(e.key===LINK_KEY){link=readLink();renderLink()}});
+
+function linkSay(msg,cls){
+  $('#linkMsg').attr('class','msg '+(cls||'')).text(msg);
+  if(cls)$('#linkMsg')[0].scrollIntoView({block:'nearest'}); // on a phone it can be below the screen
+}
+
+// The link keeps the target it was created with, so choosing another one here never changes what
+// devices already get from it. That target has its own address instead.
+const linkReq=()=>({...buildReqObj(),target:link.stored.target??'clash'});
+
+function renderLink(){
+  const target=$('#target').val(),subs=opts().subs.length>0,ready=loaded&&subs,hint=subs?'':'Add a subscription first';
+  $('#preview').prop('disabled',!subs).attr('title',hint);
+  $('#linkHave').prop('hidden',!link);
+  $('#linkCreate').prop({hidden:!!link,disabled:!ready}).attr('title',hint);
+  if(!link)return;
+  const url=link.base+'/s/'+link.id;
+  $('#oS').text(url+(target===(targetOf(link.stored.target)??'clash')?'':'?target='+target));
+  $('#oE').text(url+'#'+link.token);
+  $('#linkSave').prop('disabled',!ready||JSON.stringify(linkReq())===JSON.stringify(link.stored)).attr('title',hint);
+}
+
+// One /profiles request; returns the JSON answer, if there is one
+async function profile(method,{base,id,token},body){
+  const headers={};
+  if(token)headers.Authorization='Bearer '+token;
+  if(body)headers['Content-Type']='application/json';
+  const r=await call(base,'/profiles'+(id?'/'+id:''),{method,headers,body:body&&JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+  if(r.status===401||r.status===403)throw Error('The edit link is not valid.');
+  if(r.status===404)throw Error(id?'This short link no longer exists.':'Short links are not available on this server.');
+  if(r.status===408)throw Error('The upload timed out.');
+  if(r.status===503)throw Error('Short links are not available on this server.');
+  if(r.status===507)throw Error('This server cannot store more short links.');
+  if(!r.ok)throw Error(await errorText(r));
+  if(r.status===204)return null;
+  try{return JSON.parse(await r.blob.text())}catch{throw Error('Unexpected response from '+base+'.')}
+}
+
+// Runs one link action at a time; `run` returns the message for the user
+async function linkOp(doing,run){
+  if(linkBusy)return;
+  linkBusy=true;
+  linkSay(doing);
+  try{linkSay(await run())}catch(e){linkSay(e.message,'bad')}finally{linkBusy=false}
+}
+
+const createLink=()=>linkOp('Creating\u2026',async()=>{
+  const base=linkBase(opts().base),stored=buildReqObj(),made=await profile('POST',{base},stored);
+  if(!SHORT_LINK.test(base+'/s/'+made?.id)||!TOKEN.test(made.token))throw Error('Unexpected response from '+base+'.');
+  const l={base,id:made.id,token:made.token,stored};
+  if(link){ // another tab was faster, and its token must not be lost
+    await profile('DELETE',l);
+    return 'Already created in another tab.';
+  }
+  const kept=setLink(l);
+  $('[data-target="oS"]').trigger('focus');
+  if(!kept)throw Error(showUnsaved());
+  return 'Created.';
+});
+
+const saveLink=()=>linkOp('Saving\u2026',async()=>{
+  const l=link,stored=linkReq();
+  await profile('PUT',l,stored);
+  if(!isCurrent(l))return 'Saved '+l.base+'/s/'+l.id+'.';
+  const focused=document.activeElement===$('#linkSave')[0];
+  setLink({...l,stored});
+  if(focused&&$('#linkSave').prop('disabled'))$('[data-target="oS"]').trigger('focus');
+  return 'Saved.';
+});
+
+function dropLink(){
+  setLink(null);
+  $('#linkCreate').prop('disabled')?$('#outTitle').trigger('focus'):$('#linkCreate').trigger('focus');
+}
+
+const deleteLink=()=>linkOp('',async()=>{
+  const l=link;
+  if(!await ask('Delete this short link?','Delete'))return '';
+  linkSay('Deleting\u2026');
+  await profile('DELETE',l);
+  if(isCurrent(l))dropLink();
+  return 'Deleted.';
+});
+
+// Only its edit link leads back to a link that is let go, so that one is shown when the user hesitates
+async function askStop(what,yes){
+  if(await ask('Stop editing '+what+'?\nYou will need its edit link to change it later.',yes))return true;
+  $('#linkEdit').prop('open',true);
+  return false;
+}
+
+const stopLink=()=>linkOp('',async()=>{
+  const l=link;
+  if(await askStop('this short link','Stop editing')&&isCurrent(l))dropLink();
+  return '';
+});
+
+// Import of an edit link: what readImport returns, once the user agrees to let go of another link
+async function openLink(base,id,token){
+  if(!token)throw Error('This is a short link, not an edit link.');
+  if(!TOKEN.test(token))throw Error('The edit link is incomplete.');
+  base=linkBase(base);
+  if(linkBusy)throw Error('A short link request is still running.');
+  linkBusy=true;
+  try{
+    const req=parseRequest(JSON.stringify((await profile('GET',{base,id,token}))?.request??null));
+    const old=link;
+    if(old&&!isCurrent({base,id})){
+      if(!await askStop(old.base+'/s/'+old.id,'Continue'))throw Error('Import cancelled.');
+      if(link&&!isCurrent(old))throw Error('The short link was changed in another tab.');
+    }
+    return{req,base,link:{base,id,token}};
+  }finally{linkBusy=false}
+}
+
+function ask(text,yes){
+  const dlg=$('#askDlg')[0];
+  $('#askText').text(text);
+  $('#askYes').text(yes);
+  dlg.returnValue='';
+  dlg.showModal();
+  // The close event can come late, so the buttons do not wait for it; Escape does
+  return new Promise(done=>{
+    const answer=()=>{if(!dlg.open)done(dlg.returnValue==='yes')};
+    dlg.onclose=answer;
+    dlg.querySelector('form').onsubmit=()=>setTimeout(answer);
+  });
+}
+
+// ---- Preview ----
+
+const PREVIEW_CHARS=200*1000;          // more makes the page slow
+let previewJob=null, previewed=null;   // the running request; the finished {blob, file}
+
+const size=n=>n<1000?n+' bytes':n<1e6?Math.round(n/1000)+' KB':(n/1e6).toFixed(1)+' MB';
+
+// The beginning of a long text, up to the end of a line if one is near
+function firstPart(text){
+  if(text.length<=PREVIEW_CHARS)return text;
+  const line=text.lastIndexOf('\n',PREVIEW_CHARS);
+  return text.slice(0,line>PREVIEW_CHARS/2?line+1:PREVIEW_CHARS).replace(/[\ud800-\udbff]$/,''); // no half emoji
+}
+
+function readWarnings(r){
+  try{return [JSON.parse(r.headers.get('X-Ssconv-Warnings'))].flat().filter(w=>typeof w==='string')}catch{return[]}
+}
+
+async function preview(){
+  previewJob?.abort();
+  const job=previewJob=new AbortController(),{name,format,file}=TARGETS[$('#target').val()],$info=$('#pvInfo');
+  previewed=null;
+  $info.attr('class','msg box').text('Generating\u2026'); // fills the place of the config, so the dialog keeps its size
+  $('#pvWarn,#pvText').prop('hidden',true);
+  $('#pvCopy,#pvSave').prop('disabled',true);
+  const dlg=$('#previewDlg')[0];
+  if(!dlg.open)dlg.showModal();
+  try{
+    const {base}=opts(),r=await call(base,'/convert?q='+await encodeQ(buildReqObj()),{signal:job.signal});
+    if(!r.ok)throw Error(await errorText(r));
+    const text=await r.blob.text(),shown=firstPart(text),warnings=readWarnings(r);
+    if(job!==previewJob)return; // closed or started again
+    previewed={blob:r.blob,file};
+    const lines=text.split('\n').length-text.endsWith('\n');
+    $info.attr('class','msg').text([name,format,size(r.blob.size),lines.toLocaleString('en')+(lines===1?' line':' lines')].join(' \u00b7 ')
+      +(shown===text?'':' \u00b7 first '+size(new Blob([shown]).size)+' shown'));
+    $('#pvWarn').prop('hidden',!warnings.length).empty().append(warnings.map(w=>$('<li>').text(w)));
+    $('#pvText').prop('hidden',false).text(shown).scrollTop(0).scrollLeft(0);
+    $('#pvCopy,#pvSave').prop('disabled',false);
+  }catch(e){if(job===previewJob)$info.attr('class','msg box bad').text(e.message)}
+}
+
+function download(blob,file){
+  const url=URL.createObjectURL(blob);
+  $('<a>',{href:url,download:file})[0].click();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+
+// ---- Output ----
+
 let genSeq=0;
 async function gen(){
   const seq=++genSeq;
   persistState();
-  const $o=$('#out');
-  if(!opts().subs.length&&!selected.size){$o.html('<p class="empty">Enter a subscription URL or select rules.</p>');return}
-  const simple=buildSimpleUrl(),cli=buildCli();
-  let qUrl;try{qUrl=opts().base+'/convert?q='+await encodeQ(buildReqObj())}catch{qUrl='(encoding error)'}
+  linkSay('');
+  renderLink();
+  $('#subNote').text(splitSubs($('#subUrl').val()).some(isEditLink)?'This is an edit link, not a subscription.':'');
+  const empty=!opts().subs.length&&!selected.size;
+  $('#out .empty').prop('hidden',!empty);
+  if(empty){$('#urls').prop('hidden',true).find('pre').empty();return}
+  const simple=buildSimpleUrl(),cli=buildCli(),base=opts().base;
+  let q;try{q=await encodeQ(buildReqObj())}catch{}
   if(seq!==genSeq)return; // encoding is async: a newer edit must not be overwritten by an older one
-  $o.html(oB('Backend URL (query params)','oU')+oB('Backend URL (encoded q)','oQ')+oB('CLI Command','oC'));
-  $('#oU').text(simple);$('#oQ').text(qUrl);$('#oC').text(cli);
+  $('#oU').text(simple);$('#oC').text(cli);
+  $('#oQ').text(q?base+'/convert?q='+q:'(encoding error)');
+  $('#urls').prop('hidden',false);
 }
-function oB(l,id){return'<div class="ob"><div class="ol">'+esc(l)+'</div><pre id="'+id+'"></pre><button class="btn btn-sm btn-copy" data-target="'+id+'">Copy</button></div>'}
+
+// One box for three outputs; the buttons beside the tabs belong to the one shown
+function showOutput(tab){
+  const id=$(tab).attr('aria-controls'),name=$(tab).text();
+  $('#urls [role="tab"]').each(function(){
+    const on=this===tab;
+    $(this).attr({'aria-selected':on,tabindex:on?0:-1});
+    $('#'+$(this).attr('aria-controls')).prop('hidden',!on);
+  });
+  $('#urls [data-qr]').css('visibility',id==='oC'?'hidden':'').attr({'data-qr':id,'aria-label':'QR code: '+name});
+  $('#urls .btn-copy').attr({'data-target':id,title:'Copy: '+name,'aria-label':'Copy: '+name});
+}
+
+function switchOutput(e){
+  const $tabs=$('#urls [role="tab"]'),n=$tabs.length,at=$tabs.index(e.target);
+  const to={ArrowLeft:at-1,ArrowRight:at+1,Home:0,End:n-1}[e.key];
+  if(to===undefined)return;
+  e.preventDefault();
+  const tab=$tabs[(to+n)%n];
+  showOutput(tab);tab.focus();
+}
+
+function showQr(id,title){
+  const svg=qrSvg($('#'+id).text(),title);
+  $('#qrTitle').text(title);
+  $('#qrNote').text(svg?'':'This URL is too long for a QR code. Use a short link.');
+  $('#qrCode').html(svg??'');
+  $('#qrDlg')[0].showModal();
+}
 
 function copyText(txt){
   if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(txt);
-  // Fallback: temporary textarea + execCommand
+  // Fallback: temporary textarea + execCommand. Outside an open dialog nothing can be selected.
   return new Promise((resolve,reject)=>{
-    const ta=document.createElement('textarea');
+    const ta=document.createElement('textarea'),focused=document.activeElement;
     ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';
-    document.body.appendChild(ta);ta.select();
+    (document.querySelector('dialog[open]')||document.body).appendChild(ta);ta.select();
     try{document.execCommand('copy')?resolve():reject()}catch(e){reject(e)}
-    finally{document.body.removeChild(ta)}
+    finally{ta.remove();focused?.focus()}
   });
 }
 
-$(document).on('click','.btn-copy',function(){
-  const $b=$(this),txt=$('#'+$b.data('target')).text();
+function flashCopy($b,txt){
+  const show=text=>$b.text(text).attr('aria-label',text==='Copy'?$b.attr('title')||null:text);
   copyText(txt).then(
-    ()=>{$b.text('Copied!').addClass('copied');setTimeout(()=>$b.text('Copy').removeClass('copied'),1500)},
-    ()=>{$b.text('Failed').css('color','var(--danger)');setTimeout(()=>{$b.text('Copy').css('color','')},1500)}
+    ()=>{show('Copied!').addClass('copied');setTimeout(()=>show('Copy').removeClass('copied'),1500)},
+    ()=>{show('Failed').css('color','var(--danger)');setTimeout(()=>{show('Copy').css('color','')},1500)}
   );
-});
+}
 
+$(document).on('click','.btn-copy',function(){flashCopy($(this),$('#'+this.dataset.target).text())})
+  .on('click','[data-qr]',function(){showQr(this.dataset.qr,this.getAttribute('aria-label'))});
+
+// ---- QR codes ----
+// Made here from ISO/IEC 18004, byte mode only: the text holds subscription URLs and must not leave the page.
+
+// Per level, for versions 1 to 40: error correction codewords in each block, and number of blocks
+const QR_LEVELS={
+  L:[[7,10,15,20,26,18,20,24,30,18,20,24,26,30,22,24,28,30,28,28,28,28,30,30,26,28,30,30,30,30,30,30,30,30,30,30,30,30,30,30],
+     [1,1,1,1,1,2,2,2,2,4,4,4,4,4,6,6,6,6,7,8,8,9,9,10,12,12,12,13,14,15,16,17,18,19,19,20,21,22,24,25]],
+  M:[[10,16,26,18,24,16,18,22,22,26,30,22,22,24,24,28,28,26,26,26,26,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28],
+     [1,1,1,2,2,4,4,4,5,5,5,8,9,9,10,10,11,13,14,16,17,17,18,20,21,23,25,26,28,29,31,33,35,37,38,40,43,45,47,49]],
+  Q:[[13,22,18,26,18,24,18,22,20,24,28,26,24,20,30,24,28,28,26,30,28,30,30,30,30,28,30,30,30,30,30,30,30,30,30,30,30,30,30,30],
+     [1,1,2,2,4,4,6,6,8,8,8,10,12,16,12,17,16,18,21,20,23,23,25,27,29,34,34,35,38,40,43,45,48,51,53,56,59,62,65,68]],
+  H:[[17,28,22,16,22,28,26,26,24,28,24,28,22,24,24,30,28,28,26,28,30,24,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30,30],
+     [1,1,2,4,4,4,5,6,8,8,11,11,16,16,18,16,19,21,25,25,25,34,30,32,35,37,40,42,45,48,51,54,57,60,63,66,70,74,77,81]]
+};
+const QR_FORMAT={L:1,M:0,Q:3,H:2};
+const QR_MASKS=[
+  (r,c)=>(r+c)%2===0, r=>r%2===0, (r,c)=>c%3===0, (r,c)=>(r+c)%3===0,
+  (r,c)=>((r>>1)+Math.floor(c/3))%2===0, (r,c)=>r*c%2+r*c%3===0, (r,c)=>(r*c%2+r*c%3)%2===0, (r,c)=>((r+c)%2+r*c%3)%2===0
+];
+
+// Powers and logarithms in GF(256), for the Reed-Solomon codes
+const QR_EXP=[], QR_LOG=[];
+for(let i=0,x=1;i<255;i++){QR_EXP[i]=x;QR_LOG[x]=i;x<<=1;if(x>255)x^=0x11d}
+const qrMul=(a,b)=>a&&b?QR_EXP[(QR_LOG[a]+QR_LOG[b])%255]:0;
+
+// Codewords of a version, data and error correction: all modules minus the fixed patterns
+function qrCodewords(v){
+  const n=v<2?0:Math.floor(v/7)+2; // alignment patterns in a row
+  return((16*v+128)*v+64-(n&&(25*n-10)*n-55)-(v>6?36:0))>>3;
+}
+
+// Data codewords for the text: header, bytes, padding
+function qrData(bytes,v,size){
+  const bits=[];
+  const put=(value,n)=>{while(n--)bits.push(value>>n&1)};
+  put(4,4);
+  put(bytes.length,v<10?8:16);
+  bytes.forEach(b=>put(b,8));
+  put(0,4); // always room: byte mode leaves exactly these four bits at full capacity
+  const data=[];
+  for(let i=0;i<bits.length;i+=8)data.push(parseInt(bits.slice(i,i+8).join(''),2));
+  for(let pad=0xec;data.length<size;pad^=0xec^0x11)data.push(pad);
+  return data;
+}
+
+// Splits the data into blocks, adds error correction to each and interleaves them
+function qrInterleave(data,ecLen,count){
+  let gen=[1];
+  for(let i=0;i<ecLen;i++){
+    const next=[...gen,0];
+    gen.forEach((g,j)=>{next[j+1]^=qrMul(g,QR_EXP[i])});
+    gen=next;
+  }
+  const blocks=[], ecs=[], short=Math.floor(data.length/count);
+  for(let i=0,at=0;i<count;i++){
+    const block=data.slice(at,at+=short+(i>=count-data.length%count?1:0)), ec=Array(ecLen).fill(0);
+    block.forEach(b=>{
+      const f=b^ec.shift();
+      ec.push(0);
+      for(let j=0;j<ecLen;j++)ec[j]^=qrMul(gen[j+1],f);
+    });
+    blocks.push(block);
+    ecs.push(ec);
+  }
+  const out=[];
+  for(let i=0;i<=short;i++)blocks.forEach(b=>{if(i<b.length)out.push(b[i])});
+  for(let i=0;i<ecLen;i++)ecs.forEach(e=>out.push(e[i]));
+  return out;
+}
+
+// The standard's penalty score; the mask with the lowest one scans best
+function qrPenalty(grid,size){
+  let score=0, dark=0;
+  for(const [line,step] of [[size,1],[1,size]])for(let i=0;i<size;i++){
+    for(let j=0,run=0,last=-1,seen=0;j<size;j++){
+      const d=grid[i*line+j*step];
+      run=d===last?run+1:1;
+      last=d;
+      if(run>=5)score+=run===5?3:1;
+      seen=(seen<<1|d)&0x7ff; // the last 11 modules: looks like a finder pattern with 4 light ones beside it?
+      if(j>9&&(seen===0b10111010000||seen===0b00001011101))score+=40;
+    }
+  }
+  for(let r=0,i=0;r<size;r++)for(let c=0;c<size;c++,i++){
+    dark+=grid[i];
+    if(r&&c&&grid[i]===grid[i-1]&&grid[i]===grid[i-size]&&grid[i]===grid[i-size-1])score+=3;
+  }
+  return score+10*Math.floor(Math.abs(dark*20-size*size*10)/(size*size));
+}
+
+// Returns an array of rows of booleans (true = dark), without quiet zone; null when the text is too long for any version.
+function qrMatrix(text,level='M'){
+  const bytes=new TextEncoder().encode(text), [ecLens,counts]=QR_LEVELS[level];
+  const room=v=>qrCodewords(v)-ecLens[v-1]*counts[v-1];
+  let v=1;
+  while(v<41&&room(v)<bytes.length+(v<10?2:3))v++;
+  if(v>40)return null;
+  const size=4*v+17, grid=new Uint8Array(size*size), fixed=new Uint8Array(size*size);
+  const set=(r,c,d)=>{grid[r*size+c]=d;fixed[r*size+c]=1};
+
+  for(let i=0;i<size;i++){set(6,i,i%2^1);set(i,6,i%2^1)}
+  for(const [y,x] of [[3,3],[3,size-4],[size-4,3]])for(let r=-4;r<5;r++)for(let c=-4;c<5;c++){
+    const d=Math.max(Math.abs(r),Math.abs(c));
+    if(y+r>=0&&y+r<size&&x+c>=0&&x+c<size)set(y+r,x+c,+(d!==2&&d!==4));
+  }
+  const n=v<2?0:Math.floor(v/7)+2, gap=Math.floor((v*8+n*3+5)/(n*4-4))*2;
+  const centers=Array.from({length:n},(_,i)=>i?size-7-(n-1-i)*gap:6);
+  centers.forEach((y,i)=>centers.forEach((x,j)=>{
+    if(!i&&!j||!i&&j===n-1||i===n-1&&!j)return; // a finder pattern is there
+    for(let r=-2;r<3;r++)for(let c=-2;c<3;c++)set(y+r,x+c,+(Math.max(Math.abs(r),Math.abs(c))!==1));
+  }));
+  if(v>6){
+    let rem=v;
+    for(let i=0;i<12;i++)rem=rem<<1^(rem>>11)*0x1f25;
+    for(let i=0;i<18;i++){
+      const a=size-11+i%3, b=Math.floor(i/3), d=(v<<12|rem)>>i&1;
+      set(a,b,d);
+      set(b,a,d);
+    }
+  }
+  const setFormat=mask=>{
+    const info=QR_FORMAT[level]<<3|mask;
+    let rem=info;
+    for(let i=0;i<10;i++)rem=rem<<1^(rem>>9)*0x537;
+    for(let i=0;i<15;i++){
+      const d=((info<<10|rem)^0x5412)>>i&1;
+      if(i<8){set(i<6?i:i+1,8,d);set(8,size-1-i,d)}
+      else{set(8,i<9?7:14-i,d);set(size-15+i,8,d)}
+    }
+    set(size-8,8,1);
+  };
+  setFormat(0); // reserves the modules
+
+  const words=qrInterleave(qrData(bytes,v,room(v)),ecLens[v-1],counts[v-1]);
+  for(let right=size-1,bit=0;right>0;right-=2){
+    if(right===6)right=5; // the timing column
+    for(let k=0;k<size;k++)for(let c=right;c>right-2;c--){
+      const i=((right+1)&2?k:size-1-k)*size+c;
+      if(!fixed[i]){grid[i]=words[bit>>3]>>(7-bit%8)&1;bit++} // past the end: undefined>>n is 0
+    }
+  }
+
+  const flip=mask=>{for(let r=0,i=0;r<size;r++)for(let c=0;c<size;c++,i++)if(!fixed[i]&&QR_MASKS[mask](r,c))grid[i]^=1};
+  let best=0, lowest=Infinity;
+  for(let mask=0;mask<8;mask++){
+    flip(mask);
+    setFormat(mask);
+    const score=qrPenalty(grid,size);
+    if(score<lowest){lowest=score;best=mask}
+    flip(mask);
+  }
+  flip(best);
+  setFormat(best);
+  return Array.from({length:size},(_,r)=>Array.from(grid.subarray(r*size,(r+1)*size),Boolean));
+}
+
+// SVG markup with a 4-module quiet zone, black on white in any theme; null when the text is too long.
+function qrSvg(text,label){
+  let rows=qrMatrix(text);
+  if(!rows||rows.length>4*25+17)rows=qrMatrix(text,'L'); // fewer modules scan better than more error correction
+  if(!rows)return null;
+  let path='';
+  rows.forEach((row,y)=>{
+    for(let x=0;x<row.length;x++){
+      const from=x;
+      while(row[x])x++;
+      if(x>from)path+=`M${from+4} ${y+4}h${x-from}v1h-${x-from}z`;
+    }
+  });
+  const size=rows.length+8, name=esc(label);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="${name}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#fff"/><path d="${path}"/></svg>`;
+}
 function bindEvents(){
   $('#search').on('input',()=>{renderList();renderRail()});
   $('#fDual,#fSel').on('click',function(){
@@ -1342,7 +1925,18 @@ function bindEvents(){
   $('#importForm').on('submit',e=>{e.preventDefault();importConfig()});
   $('#customOpen').on('click',toggleCustomForm);
   $('#customForm').on('submit',e=>{e.preventDefault();if(addCustom($('#customInput').val()))$('#customInput').val('').trigger('focus')});
-  $('#mode').on('change',()=>{updateNote();gen()});
+  $('#mode,#target').on('change',()=>{updateNote();gen()});
+  $('#preview').on('click',preview);
+  $('#urls [role="tab"]').on('click',function(){showOutput(this)}).on('keydown',switchOutput);
+  showOutput($('#tabQ')[0]);
+  $('#pvCopy').on('click',function(){previewed.blob.text().then(text=>flashCopy($(this),text))});
+  $('#pvSave').on('click',()=>download(previewed.blob,previewed.file));
+  $('#previewDlg').on('close',function(){if(this.open)return;previewJob?.abort();previewJob=previewed=null;$('#pvText').empty()}); // the event comes late: it may be open again
+  $('[data-close]').on('click',function(){this.closest('dialog').close()});
+  $('#linkCreate').on('click',createLink);
+  $('#linkSave').on('click',saveLink);
+  $('#linkDelete').on('click',deleteLink);
+  $('#linkStop').on('click',stopLink);
   $('#dnsMode,#ipv6Mode,#realityMlkem').on('change',gen);
   $('#subUrl,#finalPolicy,#backendUrl').on('change input',gen);
   $('#chkAll').on('click',selCheckAll);

@@ -1,28 +1,12 @@
 use crate::error::{Result, SsconvError};
 use crate::model::*;
+use crate::parser::{REALITY_MLKEM_KEYS, option_name};
 use crate::pipeline::PipelineOutput;
+use crate::plan::{LOCAL_REAL_IP_DNS_RULES, Plan, PlannedGroup, TailscaleRoute, built_in_aliases};
 use crate::rule;
 use serde_yaml::{Mapping, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::net::IpAddr;
-
-const LOCAL_REAL_IP_DNS_RULES: &[&str] = &[
-    "DOMAIN,localhost,real-ip",
-    "DOMAIN-SUFFIX,localhost,real-ip",
-    "DOMAIN-SUFFIX,localdomain,real-ip",
-    "DOMAIN-SUFFIX,local,real-ip",
-    "DOMAIN-SUFFIX,lan,real-ip",
-    "DOMAIN-SUFFIX,home.arpa,real-ip",
-];
-
-const STUN_GROUP_NAME: &str = "STUN";
-
-const TAILSCALE_GROUP_NAME: &str = "Tailscale";
-/// Where Mihomo keeps tsnet state when `state-dir` is left out
-const TAILSCALE_DEFAULT_STATE_DIR: &str = "tailscale";
-const TAILSCALE_MAGIC_DNS_SUFFIX: &str = "ts.net";
-/// Address ranges every tailnet uses
-const TAILSCALE_DEFAULT_CIDRS: &[&str] = &["100.64.0.0/10", "fd7a:115c:a1e0::/48"];
 
 const DEFAULT_PRE_ANTI_LEAK_RULES: &[&str] = &[
     "IP-CIDR6,::1/128,DIRECT,no-resolve",
@@ -47,11 +31,9 @@ const DEFAULT_FALLBACK_UDP_REJECT_RULE: &str = "NETWORK,UDP,REJECT-DROP";
 
 /// Generate a complete Clash / Mihomo YAML config from pipeline output.
 pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
-    output.request.validate_tailscale()?;
-
+    let plan = Plan::build(output, &HashSet::new())?;
     let mut config = Mapping::new();
-    let opts = &output.request.clash_options;
-    let tailscale_outbounds = output.request.tailscale_outbounds.as_slice();
+    let opts = &plan.request.clash_options;
 
     // Basic settings
     config.insert(
@@ -128,157 +110,13 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         config.insert(Value::String("sniffer".into()), Value::Mapping(sniffer_map));
     }
 
-    let mut all_groups = output.request.proxy_groups.clone();
-    // Mihomo keeps proxies and groups in one namespace.
-    let mut seen_group_names: HashSet<String> = all_groups
-        .iter()
-        .map(|g| g.name.clone())
-        .chain(output.nodes.iter().map(|n| n.name.clone()))
-        .chain(tailscale_outbounds.iter().map(|o| o.name.clone()))
-        .chain(RESERVED_PROXY_NAMES.iter().map(|n| (*n).to_string()))
-        .collect();
-
-    // Resolved before the rule sets, so that one such as `geosite:tailscale` cannot take the name.
-    let tailscale_group =
-        resolve_tailscale_group(tailscale_outbounds, &mut all_groups, &mut seen_group_names);
-    let tailscale_group = tailscale_group.as_deref();
-    add_tailscale_to_main_group(tailscale_outbounds, &mut all_groups, tailscale_group);
-
-    // Identify the primary proxy group so DNS nameservers and auto-created
-    // service groups never reference a non-existent hardcoded "Proxy" group.
-    let has_proxy_group = output
-        .request
-        .proxy_groups
-        .iter()
-        .any(|g| g.name == "Proxy");
-    let primary_proxy_group: Option<&str> = if has_proxy_group {
-        Some("Proxy")
-    } else {
-        output
-            .request
-            .proxy_groups
-            .iter()
-            .find(|g| !g.policy_only && Some(g.name.as_str()) != tailscale_group)
-            .map(|g| g.name.as_str())
-    };
-
-    // Pre-resolve rule sets, disambiguating provider names and per-service group
-    // names upfront so DNS fake-ip-filter, proxy-groups, rule-providers, and
-    // rules always agree on exact identifiers.
-    let existing_group_names: HashSet<String> = all_groups.iter().map(|g| g.name.clone()).collect();
-    // The group the built-in STUN rules point to: the user's own, else the first
-    // one a rule set (e.g. geosite:category-stun) creates, else a default one added below.
-    let mut stun_group: Option<String> = existing_group_names.get(STUN_GROUP_NAME).cloned();
-    // Groups created below, by wanted name and policy: the geosite and geoip sets of one service
-    // share a group, unless they were given different policies.
-    let mut service_groups: HashMap<(String, String), String> = HashMap::new();
-    let mut used_provider_names: HashSet<String> = HashSet::new();
-    let mut resolved_rules: Vec<ResolvedRuleEntry> =
-        Vec::with_capacity(output.request.rule_sets.len());
-
-    for rs in &output.request.rule_sets {
-        rule::validate_rule_source(rs)?;
-        let prefer_mrs = opts.mrs_rule_providers && !rs.inline;
-        let (url, behavior, format) = rule::resolve_rule_provider_source(rs, prefer_mrs);
-        let provider_name = unique_name(
-            rule::rule_provider_name(&rs.source),
-            &mut used_provider_names,
-        );
-
-        let base_group = rule::group_name_from_source(&rs.source);
-        let target_group = if existing_group_names.contains(&base_group) && base_group == rs.policy
-        {
-            base_group
-        } else if let Some(shared) = service_groups.get(&(base_group.clone(), rs.policy.clone())) {
-            shared.clone()
-        } else {
-            let is_stun_group = stun_group.is_none() && base_group == STUN_GROUP_NAME;
-            let group_name = unique_name(base_group.clone(), &mut seen_group_names);
-            service_groups.insert((base_group, rs.policy.clone()), group_name.clone());
-            let mut extras = vec![rs.policy.clone()];
-            if let Some(primary) = primary_proxy_group
-                && primary != rs.policy.as_str()
-            {
-                extras.push(primary.to_string());
-            }
-            for opt in &["DIRECT", "REJECT"] {
-                if !extras.iter().any(|e| e == opt) {
-                    extras.push((*opt).to_string());
-                }
-            }
-            if is_stun_group {
-                if !extras.iter().any(|e| e == "REJECT-DROP") {
-                    extras.push("REJECT-DROP".to_string());
-                }
-                stun_group = Some(group_name.clone());
-            }
-            all_groups.push(ProxyGroupConfig {
-                name: group_name.clone(),
-                group_type: ProxyGroupType::Select,
-                filter: None,
-                extra_proxies: extras,
-                url: None,
-                interval: None,
-                tolerance: None,
-                policy_only: true,
-            });
-            group_name
-        };
-
-        resolved_rules.push(ResolvedRuleEntry {
-            source: rs.source.clone(),
-            requested_policy: rs.policy.clone(),
-            target_group,
-            provider_name,
-            url,
-            behavior,
-            format,
-            inline: rs.inline,
-        });
-    }
-
-    // Ensure the built-in STUN policy group exists unless the user already
-    // supplied one via proxy_groups or a rule set (e.g. geosite:category-stun).
-    let stun_group = stun_group.unwrap_or_else(|| {
-        let name = unique_name(STUN_GROUP_NAME.to_string(), &mut seen_group_names);
-        let mut extras = Vec::new();
-        if let Some(primary) = primary_proxy_group {
-            extras.push(primary.to_string());
-        }
-        extras.push("REJECT-DROP".to_string());
-        extras.push("DIRECT".to_string());
-        all_groups.push(ProxyGroupConfig {
-            name: name.clone(),
-            group_type: ProxyGroupType::Select,
-            filter: None,
-            extra_proxies: extras,
-            url: None,
-            interval: None,
-            tolerance: None,
-            policy_only: true,
-        });
-        name
-    });
-
     // DNS (always emitted with defaults)
     {
-        let mut dns = opts.dns.as_ref().cloned().unwrap_or_default();
-        if !has_proxy_group && dns.nameserver == DnsConfig::default().nameserver {
-            dns.nameserver = dns
-                .nameserver
-                .into_iter()
-                .map(|ns| rewrite_default_dns_policy(&ns, primary_proxy_group))
-                .collect();
-        }
+        let dns = &plan.dns;
         let mut dns_map = Mapping::new();
         insert_bool(&mut dns_map, "enable", dns.enable);
         insert_str_val(&mut dns_map, "listen", &dns.listen);
-        let dns_ipv6 = match opts.ipv6_mode {
-            Ipv6Mode::RuleBased => dns.ipv6,
-            Ipv6Mode::StrictBlock => false,
-            Ipv6Mode::Unrestricted => opts.ipv6,
-        };
-        insert_bool(&mut dns_map, "ipv6", dns_ipv6);
+        insert_bool(&mut dns_map, "ipv6", plan.dns_ipv6);
         insert_bool(&mut dns_map, "use-hosts", dns.use_hosts);
         insert_str_val(&mut dns_map, "enhanced-mode", dns.enhanced_mode.as_str());
         insert_string_seq(&mut dns_map, "default-nameserver", &dns.default_nameserver);
@@ -289,10 +127,18 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         );
         insert_string_seq(&mut dns_map, "direct-nameserver", &dns.direct_nameserver);
         insert_string_seq(&mut dns_map, "nameserver", &dns.nameserver);
-        if !tailscale_outbounds.is_empty() {
+        if !plan.tailscale.is_empty() {
+            let mut policy = Mapping::new();
+            for (domain, outbound) in &plan.tailscale_domains {
+                insert_str_val(
+                    &mut policy,
+                    &format!("+.{domain}"),
+                    &format!("tailscale://{outbound}"),
+                );
+            }
             dns_map.insert(
                 Value::String("nameserver-policy".into()),
-                Value::Mapping(tailscale_dns_policy(tailscale_outbounds)?),
+                Value::Mapping(policy),
             );
             // DIRECT looks host names up again through `direct-nameserver`. Without this, tailnet names
             // fail, and leak to public DNS, once the Tailscale group is switched to DIRECT.
@@ -301,22 +147,15 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
 
         if dns.enhanced_mode == DnsMode::FakeIp {
             insert_str_val(&mut dns_map, "fake-ip-range", &dns.fake_ip_range);
-            let custom_range6 = dns
-                .fake_ip_range6
-                .as_deref()
-                .filter(|range| !range.trim().is_empty());
-            let fake_ip_range6 = match opts.ipv6_mode {
-                // Without a range, proxied domains get IPv4 Fake-IPs only, while `real-ip` ones
-                // still resolve their AAAA records.
-                Ipv6Mode::RuleBased => custom_range6,
-                Ipv6Mode::StrictBlock => None,
-                Ipv6Mode::Unrestricted => custom_range6.or(Some(DEFAULT_FAKE_IP_RANGE6)),
-            };
-            insert_non_blank(&mut dns_map, "fake-ip-range6", fake_ip_range6);
+            insert_non_blank(
+                &mut dns_map,
+                "fake-ip-range6",
+                plan.fake_ip_range6.as_deref(),
+            );
             insert_str_val(&mut dns_map, "fake-ip-filter-mode", "rule");
             dns_map.insert(
                 Value::String("fake-ip-filter".into()),
-                Value::Sequence(build_fake_ip_filter(output, &resolved_rules)?),
+                Value::Sequence(build_fake_ip_filter(&plan)),
             );
         }
 
@@ -327,23 +166,16 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     let mut proxies: Vec<Value> = output
         .nodes
         .iter()
-        .map(|node| proxy_to_value(node, opts.reality_mlkem))
+        .map(|node| Value::Mapping(proxy_to_mapping(node, opts.reality_mlkem)))
         .collect();
-    let state_dirs = tailscale_state_dirs(tailscale_outbounds, &output.nodes);
     proxies.extend(
-        tailscale_outbounds
+        plan.tailscale
             .iter()
-            .zip(&state_dirs)
-            .map(|(outbound, dir)| tailscale_to_value(outbound, dir.as_deref())),
+            .map(|outbound| tailscale_to_value(outbound.config, outbound.state_dir.as_deref())),
     );
     config.insert(Value::String("proxies".into()), Value::Sequence(proxies));
 
-    // Proxy groups. Tailscale outbounds are left out of `node_names`, so url-test groups never probe them.
-    let node_names: Vec<String> = output.nodes.iter().map(|n| n.name.clone()).collect();
-    let groups: Vec<Value> = all_groups
-        .iter()
-        .map(|g| group_to_value(g, &node_names, &all_groups, tailscale_group))
-        .collect();
+    let groups: Vec<Value> = plan.groups.iter().map(group_to_value).collect();
     config.insert(
         Value::String("proxy-groups".into()),
         Value::Sequence(groups),
@@ -355,7 +187,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         .iter()
         .map(|rule| {
             Value::String(match rule.strip_suffix(",STUN") {
-                Some(condition) => format!("{condition},{stun_group}"),
+                Some(condition) => format!("{condition},{}", plan.stun_group),
                 None => (*rule).to_string(),
             })
         })
@@ -364,35 +196,17 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     if opts.ipv6_mode == Ipv6Mode::StrictBlock {
         rules.insert(1, Value::String(IPV6_REJECT_RULE.to_string()));
     }
-    if let Some(group) = tailscale_group {
-        let tailscale_rules = tailscale_rules(tailscale_outbounds, group)?;
-        rules.splice(1..1, tailscale_rules.into_iter().map(Value::String));
-    }
+    let tailscale_rules = plan
+        .tailscale_routes
+        .iter()
+        .map(|(route, target)| Value::String(tailscale_rule(route, target)));
+    rules.splice(1..1, tailscale_rules);
 
-    // Build a map of inline contents keyed by source (preserving order for duplicates)
-    let mut inline_content: HashMap<&str, VecDeque<&str>> = HashMap::new();
-    for (rs, content) in &output.rule_set_contents {
-        inline_content
-            .entry(rs.source.as_str())
-            .or_default()
-            .push_back(content.as_str());
-    }
-
-    for entry in &resolved_rules {
+    for entry in &plan.rule_sets {
         let mut provider = Mapping::new();
         insert_str_val(&mut provider, "behavior", entry.behavior.as_str());
 
-        let fetched = inline_content
-            .get_mut(entry.source.as_str())
-            .filter(|_| entry.inline)
-            .and_then(|q| {
-                if q.len() > 1 {
-                    q.pop_front()
-                } else {
-                    q.front().copied()
-                }
-            });
-        if let Some(content) = fetched {
+        if let Some(content) = entry.content {
             insert_str_val(&mut provider, "type", "inline");
             let payload = build_inline_payload(content, &entry.behavior)?;
             provider.insert(Value::String("payload".into()), payload);
@@ -426,10 +240,7 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
     rules.push(Value::String(DEFAULT_FALLBACK_UDP_REJECT_RULE.to_string()));
 
     // Final / MATCH rule
-    rules.push(Value::String(format!(
-        "MATCH,{}",
-        output.request.final_policy
-    )));
+    rules.push(Value::String(format!("MATCH,{}", plan.final_policy)));
 
     if !rule_providers.is_empty() {
         config.insert(
@@ -443,56 +254,17 @@ pub fn generate_clash(output: &PipelineOutput) -> Result<String> {
         .map_err(|e| SsconvError::Generator(format!("yaml serialize: {e}")))
 }
 
-struct ResolvedRuleEntry {
-    source: String,
-    requested_policy: String,
-    target_group: String,
-    provider_name: String,
-    url: String,
-    behavior: RuleBehavior,
-    format: &'static str,
-    inline: bool,
-}
-
-fn unique_name(base: String, seen: &mut HashSet<String>) -> String {
-    if seen.insert(base.clone()) {
-        return base;
-    }
-    let mut suffix = 2usize;
-    loop {
-        let candidate = format!("{base}-{suffix}");
-        if seen.insert(candidate.clone()) {
-            return candidate;
-        }
-        suffix += 1;
-    }
-}
-
-fn rewrite_default_dns_policy(nameserver: &str, primary_proxy_group: Option<&str>) -> String {
-    if let Some(base) = nameserver.strip_suffix("#Proxy") {
-        match primary_proxy_group {
-            Some(group) => format!("{base}#{group}"),
-            None => base.to_string(),
-        }
-    } else {
-        nameserver.to_string()
-    }
-}
-
 fn is_real_ip_policy(policy: &str) -> bool {
     matches!(policy.to_ascii_uppercase().as_str(), "DIRECT" | "PASS")
 }
 
-fn build_fake_ip_filter(
-    output: &PipelineOutput,
-    resolved: &[ResolvedRuleEntry],
-) -> Result<Vec<Value>> {
+fn build_fake_ip_filter(plan: &Plan) -> Vec<Value> {
     let mut filters: Vec<Value> = LOCAL_REAL_IP_DNS_RULES
         .iter()
         .map(|rule| Value::String((*rule).to_string()))
         .collect();
     // MagicDNS answers are only reachable by their real tailnet address.
-    for (domain, _) in tailscale_dns_domains(&output.request.tailscale_outbounds)? {
+    for (domain, _) in &plan.tailscale_domains {
         let filter = Value::String(format!("DOMAIN-SUFFIX,{domain},real-ip"));
         if !filters.contains(&filter) {
             filters.push(filter);
@@ -503,11 +275,11 @@ fn build_fake_ip_filter(
     // DNS rules can inspect domain and classical providers. IP-CIDR providers
     // cannot classify a DNS question before the real address is known, so
     // those remain connection-stage routing rules.
-    for entry in resolved {
+    for entry in &plan.rule_sets {
         if entry.behavior == RuleBehavior::IpCidr {
             continue;
         }
-        let action = if is_real_ip_policy(&entry.requested_policy) {
+        let action = if is_real_ip_policy(&entry.policy) {
             "real-ip"
         } else {
             "fake-ip"
@@ -518,285 +290,29 @@ fn build_fake_ip_filter(
         )));
     }
 
-    let final_action = if is_real_ip_policy(&output.request.final_policy) {
+    let final_action = if is_real_ip_policy(&plan.final_policy) {
         "real-ip"
     } else {
         "fake-ip"
     };
     filters.push(Value::String(format!("MATCH,{final_action}")));
-    Ok(filters)
+    filters
 }
 
 // ---------------------------------------------------------------------------
 // Tailscale outbounds
 // ---------------------------------------------------------------------------
 
-/// Adopt the user's `Tailscale` select group or create one; returns its name, or None without outbounds.
-fn resolve_tailscale_group(
-    outbounds: &[TailscaleOutboundConfig],
-    groups: &mut Vec<ProxyGroupConfig>,
-    seen_group_names: &mut HashSet<String>,
-) -> Option<String> {
-    if outbounds.is_empty() {
-        return None;
-    }
-    let names = outbounds.iter().map(|o| o.name.clone());
-
-    // Only a select group: the other types would probe the outbounds and pick one by themselves.
-    if let Some(group) = groups
-        .iter_mut()
-        .find(|g| g.name == TAILSCALE_GROUP_NAME && matches!(g.group_type, ProxyGroupType::Select))
-    {
-        for name in names {
-            if !group.extra_proxies.contains(&name) {
-                group.extra_proxies.push(name);
-            }
+fn tailscale_rule(route: &TailscaleRoute, target: &str) -> String {
+    match route {
+        TailscaleRoute::Domain(domain) => format!("DOMAIN-SUFFIX,{domain},{target}"),
+        TailscaleRoute::Cidr(network @ IpAddr::V4(_), prefix) => {
+            format!("IP-CIDR,{network}/{prefix},{target},no-resolve")
         }
-        return Some(group.name.clone());
-    }
-
-    let group_name = unique_name(TAILSCALE_GROUP_NAME.to_string(), seen_group_names);
-    groups.push(ProxyGroupConfig {
-        name: group_name.clone(),
-        group_type: ProxyGroupType::Select,
-        filter: None,
-        extra_proxies: names
-            .chain(["DIRECT".to_string(), "REJECT".to_string()])
-            .collect(),
-        url: None,
-        interval: None,
-        tolerance: None,
-        policy_only: true,
-    });
-    Some(group_name)
-}
-
-/// Offer the outbounds that ask for it (e.g. exit nodes) in the main select group.
-fn add_tailscale_to_main_group(
-    outbounds: &[TailscaleOutboundConfig],
-    groups: &mut [ProxyGroupConfig],
-    tailscale_group: Option<&str>,
-) {
-    let is_select = |g: &ProxyGroupConfig| matches!(g.group_type, ProxyGroupType::Select);
-    let main_group = groups
-        .iter()
-        .position(|g| g.name == "Proxy" && is_select(g))
-        .or_else(|| {
-            groups.iter().position(|g| {
-                is_select(g) && !g.policy_only && Some(g.name.as_str()) != tailscale_group
-            })
-        });
-    let Some(main_group) = main_group else {
-        return;
-    };
-
-    let members = &mut groups[main_group].extra_proxies;
-    for outbound in outbounds {
-        if outbound.should_include_in_proxy_group() && !members.contains(&outbound.name) {
-            let index = members
-                .iter()
-                .position(|m| m == "DIRECT")
-                .unwrap_or(members.len());
-            members.insert(index, outbound.name.clone());
+        TailscaleRoute::Cidr(network @ IpAddr::V6(_), prefix) => {
+            format!("IP-CIDR6,{network}/{prefix},{target},no-resolve")
         }
     }
-}
-
-/// The `state-dir` to write for each outbound; None leaves Mihomo's default.
-///
-/// Two tsnet instances sharing a directory would corrupt each other's identity.
-fn tailscale_state_dirs(
-    outbounds: &[TailscaleOutboundConfig],
-    nodes: &[ProxyNode],
-) -> Vec<Option<String>> {
-    let mut used: HashSet<String> = nodes
-        .iter()
-        .filter_map(|node| match &node.protocol {
-            ProxyProtocol::Tailscale(config) => Some(
-                config
-                    .value
-                    .get("state-dir")
-                    .and_then(Value::as_str)
-                    .filter(|dir| !dir.trim().is_empty())
-                    .unwrap_or(TAILSCALE_DEFAULT_STATE_DIR),
-            ),
-            _ => None,
-        })
-        .map(tailscale_state_dir_key)
-        .collect();
-
-    let mut dirs: Vec<Option<String>> = outbounds
-        .iter()
-        .map(|o| o.state_dir.as_ref().map(|dir| dir.trim().to_string()))
-        .collect();
-    if outbounds.len() == 1 && !used.contains(TAILSCALE_DEFAULT_STATE_DIR) {
-        return dirs;
-    }
-    used.extend(
-        dirs.iter()
-            .flatten()
-            .map(|dir| tailscale_state_dir_key(dir)),
-    );
-
-    // Go by name, not list position: reordering the outbounds must not swap their identities
-    // when two names produce the same slug.
-    let mut unassigned: Vec<usize> = (0..dirs.len()).filter(|&i| dirs[i].is_none()).collect();
-    unassigned.sort_by_key(|&i| &outbounds[i].name);
-    for i in unassigned {
-        let base = tailscale_state_dir_base(&outbounds[i].name);
-        dirs[i] = Some(unique_name(base, &mut used));
-    }
-    dirs
-}
-
-/// `My.Lab` becomes `tailscale-my-lab`. The result is its own `tailscale_state_dir_key`.
-fn tailscale_state_dir_base(name: &str) -> String {
-    let mut slug = String::new();
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-            slug.push(c);
-        } else if c.is_ascii() {
-            slug.push('-');
-        } else {
-            slug.push_str(&format!("{:x}", c as u32));
-        }
-    }
-    // Only long non-ASCII names get here; file systems allow 255 bytes per name.
-    slug.truncate(200);
-    let slug = match slug.trim_matches('-') {
-        "" => "outbound",
-        slug => slug,
-    };
-    if slug == TAILSCALE_DEFAULT_STATE_DIR || slug.starts_with("tailscale-") {
-        slug.to_string()
-    } else {
-        format!("tailscale-{slug}")
-    }
-}
-
-/// Domain suffixes resolved through a tailnet, each with the outbound that resolves it.
-fn tailscale_dns_domains(
-    outbounds: &[TailscaleOutboundConfig],
-) -> Result<Vec<(String, &TailscaleOutboundConfig)>> {
-    let mut domains: Vec<(String, &TailscaleOutboundConfig)> = Vec::new();
-    for outbound in outbounds {
-        for domain in &outbound.domains {
-            let domain = normalize_tailscale_domain(domain)?;
-            if !domains.iter().any(|(seen, _)| *seen == domain) {
-                domains.push((domain, outbound));
-            }
-        }
-    }
-
-    // MagicDNS comes first, and belongs to the first outbound unless one claims it.
-    let magic_dns = match domains
-        .iter()
-        .position(|(domain, _)| domain == TAILSCALE_MAGIC_DNS_SUFFIX)
-    {
-        Some(index) => Some(domains.remove(index)),
-        None => outbounds
-            .first()
-            .map(|outbound| (TAILSCALE_MAGIC_DNS_SUFFIX.to_string(), outbound)),
-    };
-    Ok(magic_dns.into_iter().chain(domains).collect())
-}
-
-fn tailscale_dns_policy(outbounds: &[TailscaleOutboundConfig]) -> Result<Mapping> {
-    let mut policy = Mapping::new();
-    for (domain, outbound) in tailscale_dns_domains(outbounds)? {
-        insert_str_val(
-            &mut policy,
-            &format!("+.{domain}"),
-            &format!("tailscale://{}", outbound.name),
-        );
-    }
-    Ok(policy)
-}
-
-#[derive(PartialEq)]
-enum TailscaleRoute {
-    Domain(String),
-    Cidr(IpAddr, u8),
-}
-
-impl TailscaleRoute {
-    fn cidr(raw: &str) -> Result<Self> {
-        let (network, prefix) = parse_tailscale_cidr(raw)?;
-        Ok(Self::Cidr(network, prefix))
-    }
-
-    /// Whether everything `other` matches is matched by `self` too.
-    fn contains(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Domain(parent), Self::Domain(child)) => child
-                .strip_suffix(parent.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.')),
-            (Self::Cidr(network, prefix), Self::Cidr(other_network, other_prefix)) => {
-                prefix <= other_prefix
-                    // Widening `other` to our prefix gives our network; this fails across families.
-                    && parse_tailscale_cidr(&format!("{other_network}/{prefix}"))
-                        .is_ok_and(|(widened, _)| widened == *network)
-            }
-            _ => false,
-        }
-    }
-
-    fn to_rule(&self, target: &str) -> String {
-        match self {
-            Self::Domain(domain) => format!("DOMAIN-SUFFIX,{domain},{target}"),
-            Self::Cidr(network @ IpAddr::V4(_), prefix) => {
-                format!("IP-CIDR,{network}/{prefix},{target},no-resolve")
-            }
-            Self::Cidr(network @ IpAddr::V6(_), prefix) => {
-                format!("IP-CIDR6,{network}/{prefix},{target},no-resolve")
-            }
-        }
-    }
-}
-
-/// Rules sending each outbound's own domains and subnets, then the common tailnet ranges, to Tailscale.
-fn tailscale_rules(outbounds: &[TailscaleOutboundConfig], group: &str) -> Result<Vec<String>> {
-    let single = outbounds.len() == 1;
-    let mut candidates: Vec<(TailscaleRoute, &str)> = Vec::new();
-    for outbound in outbounds {
-        // One outbound: go through the group, so switching it to DIRECT at home covers the
-        // subnets too. Several: each tailnet needs its own routes at the same time.
-        let target = if single { group } else { &outbound.name };
-        let domains = outbound
-            .domains
-            .iter()
-            .map(|domain| normalize_tailscale_domain(domain).map(TailscaleRoute::Domain));
-        let cidrs = outbound.cidrs.iter().map(|cidr| TailscaleRoute::cidr(cidr));
-        for route in domains.chain(cidrs) {
-            candidates.push((route?, target));
-        }
-    }
-    candidates.push((
-        TailscaleRoute::Domain(TAILSCALE_MAGIC_DNS_SUFFIX.into()),
-        group,
-    ));
-    for cidr in TAILSCALE_DEFAULT_CIDRS {
-        candidates.push((TailscaleRoute::cidr(cidr)?, group));
-    }
-
-    let mut routes: Vec<(TailscaleRoute, &str)> = Vec::new();
-    for (route, target) in candidates {
-        if routes.iter().any(|(seen, _)| *seen == route) {
-            continue;
-        }
-        // Rules are first match wins but the DNS policy prefers the most specific suffix,
-        // so a narrower route has to come before a wider one of another outbound.
-        let index = routes
-            .iter()
-            .position(|(seen, _)| !single && seen.contains(&route))
-            .unwrap_or(routes.len());
-        routes.insert(index, (route, target));
-    }
-
-    Ok(routes
-        .iter()
-        .map(|(route, target)| route.to_rule(target))
-        .collect())
 }
 
 fn tailscale_to_value(outbound: &TailscaleOutboundConfig, state_dir: Option<&str>) -> Value {
@@ -946,9 +462,96 @@ fn emit_h2_opts(map: &mut Mapping, h2: &H2Opts) {
 // Proxy → YAML Value
 // ---------------------------------------------------------------------------
 
-fn proxy_to_value(node: &ProxyNode, reality_mlkem: bool) -> Value {
+/// Every subscription node as a Clash proxy mapping: the one input format for the other generators.
+/// Without the nodes that stand for a built-in policy, which the plan replaces by that.
+///
+/// Unlike the Clash output, this has all the options the subscription gave, each under the name Mihomo
+/// has for it. The name of the node can differ from the one in the subscription.
+pub(crate) fn clash_proxies(output: &PipelineOutput) -> Vec<(String, Mapping)> {
+    let reality_mlkem = output.request.clash_options.reality_mlkem;
+    let aliases = built_in_aliases(output);
+    output
+        .nodes
+        .iter()
+        .filter(|node| !aliases.contains_key(&node.name))
+        .map(|node| {
+            let mut typed = proxy_to_mapping(node, reality_mlkem);
+            // Some of them are as in the subscription too.
+            rename_options(&mut typed);
+            let mut proxy = match &node.full {
+                Some(full) => {
+                    let mut full = full.clone();
+                    rename_options(&mut full);
+                    fill_missing(&mut full, typed);
+                    full
+                }
+                None => typed,
+            };
+            // The typed config covers only VLESS.
+            if reality_mlkem
+                && let Some(Value::Mapping(reality)) = proxy.get_mut("reality-opts")
+                && !reality.is_empty()
+                && !reality.contains_key(REALITY_MLKEM_KEYS[0])
+            {
+                insert_bool(reality, REALITY_MLKEM_KEYS[0], true);
+            }
+            insert_str_val(&mut proxy, "name", &node.name);
+            (node.name.clone(), proxy)
+        })
+        .collect()
+}
+
+/// Give the options, also those inside options, the names of `option_name`. Of several spellings Mihomo
+/// takes the exact one, or else any; here that is the first.
+fn rename_options(options: &mut Mapping) {
+    let is_exact = |key: &Value| key.as_str().is_none_or(|key| option_name(key) == key);
+    if !options.keys().all(is_exact) {
+        for (key, value) in std::mem::take(options) {
+            let name = match key.as_str() {
+                Some(name) if !is_exact(&key) => Value::from(option_name(name)),
+                _ => key.clone(),
+            };
+            if is_exact(&key) || !options.contains_key(&name) {
+                options.insert(name, value);
+            }
+        }
+    }
+    for (key, value) in options {
+        match value {
+            // These have names that are not options.
+            _ if key == "headers" => {}
+            Value::Mapping(inner) => rename_options(inner),
+            Value::Sequence(items) => items
+                .iter_mut()
+                .filter_map(Value::as_mapping_mut)
+                .for_each(rename_options),
+            _ => {}
+        }
+    }
+}
+
+/// Add what `full` does not have, or has as null or in a form that only ssconv reads, such as
+/// `plugin-opts` as one string.
+fn fill_missing(full: &mut Mapping, typed: Mapping) {
+    for (key, value) in typed {
+        match (full.get_mut(&key), value) {
+            (Some(Value::Mapping(existing)), Value::Mapping(value)) => {
+                fill_missing(existing, value)
+            }
+            (Some(existing), value) if existing.is_null() || value.is_mapping() => {
+                *existing = value;
+            }
+            (Some(_), _) => {}
+            (None, value) => {
+                full.insert(key, value);
+            }
+        }
+    }
+}
+
+fn proxy_to_mapping(node: &ProxyNode, reality_mlkem: bool) -> Mapping {
     if let Some(value) = proxy_mapping_value(&node.protocol) {
-        return Value::Mapping(value.clone());
+        return value.clone();
     }
 
     let mut map = Mapping::new();
@@ -988,7 +591,7 @@ fn proxy_to_value(node: &ProxyNode, reality_mlkem: bool) -> Value {
         }
     }
 
-    Value::Mapping(map)
+    map
 }
 
 fn proxy_mapping_value(protocol: &ProxyProtocol) -> Option<&Mapping> {
@@ -1026,6 +629,9 @@ fn emit_ss(map: &mut Mapping, ss: &ShadowsocksConfig) {
     {
         let mut opts_map = Mapping::new();
         for (k, v) in opts {
+            // Nested keys are written in sorted order, whatever the subscription has.
+            let mut v = v.clone();
+            v.sort_all_objects();
             if let Ok(yaml_v) = serde_yaml::to_value(v) {
                 opts_map.insert(Value::String(k.clone()), yaml_v);
             }
@@ -1228,72 +834,11 @@ fn build_inline_payload(content: &str, behavior: &RuleBehavior) -> Result<Value>
 // Proxy group → YAML Value
 // ---------------------------------------------------------------------------
 
-fn group_to_value(
-    group: &ProxyGroupConfig,
-    node_names: &[String],
-    all_groups: &[ProxyGroupConfig],
-    tailscale_group: Option<&str>,
-) -> Value {
+fn group_to_value(group: &PlannedGroup) -> Value {
     let mut map = Mapping::new();
     insert_str_val(&mut map, "name", &group.name);
     insert_str_val(&mut map, "type", group.group_type.as_str());
-
-    let mut proxies: Vec<String> = Vec::new();
-
-    // Policy-only groups skip node inclusion — only use extras (Proxy/DIRECT/REJECT).
-    if !group.policy_only {
-        let matched_nodes: Vec<&String> = if let Some(ref filter) = group.filter {
-            if filter.is_empty() || filter == ".*" {
-                node_names.iter().collect()
-            } else {
-                node_names
-                    .iter()
-                    .filter(|n| n.contains(filter.as_str()))
-                    .collect()
-            }
-        } else {
-            node_names.iter().collect()
-        };
-
-        for name in &matched_nodes {
-            proxies.push((*name).clone());
-        }
-
-        if matches!(group.group_type, ProxyGroupType::Select) {
-            let is_tailscale_group =
-                |g: &ProxyGroupConfig| Some(g.name.as_str()) == tailscale_group;
-            for other in all_groups {
-                // An adopted Tailscale group must not list a group whose own entries point back at it.
-                let loops_back =
-                    is_tailscale_group(group) && other.extra_proxies.contains(&group.name);
-                // Skip self, policy_only service groups and the Tailscale group to avoid circular refs
-                if other.name != group.name
-                    && !other.policy_only
-                    && !is_tailscale_group(other)
-                    && !loops_back
-                {
-                    proxies.push(other.name.clone());
-                }
-            }
-        }
-    }
-
-    for extra in &group.extra_proxies {
-        if !proxies.contains(extra) {
-            proxies.push(extra.clone());
-        }
-    }
-
-    // Mihomo rejects proxy groups with an empty `proxies` list.
-    if proxies.is_empty() {
-        proxies.push("DIRECT".to_string());
-    }
-
-    let proxy_values: Vec<Value> = proxies.into_iter().map(Value::String).collect();
-    map.insert(
-        Value::String("proxies".into()),
-        Value::Sequence(proxy_values),
-    );
+    insert_string_seq(&mut map, "proxies", &group.members);
 
     if let Some(url) = &group.url {
         insert_str_val(&mut map, "url", url);
@@ -1315,10 +860,6 @@ mod tests {
     use crate::request::ConversionRequest;
     use serde_json::json;
 
-    fn outbounds(items: serde_json::Value) -> Vec<TailscaleOutboundConfig> {
-        serde_json::from_value(items).unwrap()
-    }
-
     fn node(name: &str, protocol: &str) -> ProxyNode {
         let yaml = format!("{{name: {name}, type: {protocol}}}");
         let config = Box::new(ProxyMappingConfig {
@@ -1330,6 +871,7 @@ mod tests {
                 "tailscale" => ProxyProtocol::Tailscale(config),
                 _ => ProxyProtocol::Snell(config),
             },
+            full: None,
         }
     }
 
@@ -1340,6 +882,7 @@ mod tests {
             nodes,
             compiled_rules: vec![],
             rule_set_contents: vec![],
+            warnings: vec![],
         })
         .unwrap();
         serde_yaml::from_str(&yaml).unwrap()
@@ -1357,124 +900,6 @@ mod tests {
             .find(|g| g["name"].as_str() == Some(name))
             .unwrap_or_else(|| panic!("no group {name}"));
         strings(&group["proxies"])
-    }
-
-    /// (name, state dir) pairs, sorted by name
-    fn state_dirs(items: serde_json::Value, nodes: &[ProxyNode]) -> Vec<(String, Option<String>)> {
-        let outbounds = outbounds(items);
-        let dirs = tailscale_state_dirs(&outbounds, nodes);
-        let mut pairs: Vec<_> = outbounds.into_iter().map(|o| o.name).zip(dirs).collect();
-        pairs.sort();
-        pairs
-    }
-
-    fn dirs_only(items: serde_json::Value, nodes: &[ProxyNode]) -> Vec<Option<String>> {
-        tailscale_state_dirs(&outbounds(items), nodes)
-    }
-
-    fn some(items: &[&str]) -> Vec<Option<String>> {
-        items.iter().map(|s| Some(s.to_string())).collect()
-    }
-
-    #[test]
-    fn test_tailscale_state_dirs_single() {
-        assert_eq!(dirs_only(json!([{"name": "home"}]), &[]), [None]);
-        assert_eq!(
-            dirs_only(json!([{"name": "home", "state_dir": " ts/a "}]), &[]),
-            some(&["ts/a"])
-        );
-    }
-
-    #[test]
-    fn test_tailscale_state_dirs_several() {
-        assert_eq!(
-            dirs_only(
-                json!([{"name": "tailscale"}, {"name": "tailscale-2"}, {"name": "My.Lab"},
-                       {"name": "家里"}, {"name": "公司"}, {"name": "+"}]),
-                &[]
-            ),
-            some(&[
-                "tailscale",
-                "tailscale-2",
-                "tailscale-my-lab",
-                "tailscale-5bb691cc",
-                "tailscale-516c53f8",
-                "tailscale-outbound",
-            ])
-        );
-        // An explicit directory keeps its value wherever it is in the list.
-        assert_eq!(
-            dirs_only(
-                json!([{"name": "home"}, {"name": "x", "state_dir": "./Tailscale-Home/"}]),
-                &[]
-            ),
-            some(&["tailscale-home-2", "./Tailscale-Home/"])
-        );
-    }
-
-    #[test]
-    fn test_tailscale_state_dirs_fit_file_name_limits() {
-        // 64 characters, the longest name allowed
-        let same_start = "家".repeat(63);
-        let dirs = dirs_only(
-            json!([{"name": format!("{same_start}里")}, {"name": format!("{same_start}外")}]),
-            &[],
-        );
-        assert!(dirs.iter().flatten().all(|dir| dir.len() <= 255));
-        assert_ne!(dirs[0], dirs[1]);
-    }
-
-    #[test]
-    fn test_tailscale_state_dirs_survive_reordering() {
-        let forward = json!([{"name": "a.b"}, {"name": "a-b"}, {"name": "a-b-2"}]);
-        let backward = json!([{"name": "a-b-2"}, {"name": "a-b"}, {"name": "a.b"}]);
-        let dirs = state_dirs(forward, &[]);
-        assert_eq!(dirs, state_dirs(backward, &[]));
-        let distinct: HashSet<_> = dirs.iter().map(|(_, dir)| dir).collect();
-        assert_eq!(distinct.len(), 3);
-    }
-
-    #[test]
-    fn test_tailscale_state_dirs_avoid_upstream_nodes() {
-        let mut upstream = node("up", "tailscale");
-        assert_eq!(
-            dirs_only(json!([{"name": "tailscale"}]), &[upstream.clone()]),
-            some(&["tailscale-2"])
-        );
-        assert_eq!(
-            dirs_only(json!([{"name": "home"}]), &[upstream.clone()]),
-            some(&["tailscale-home"])
-        );
-
-        let ProxyProtocol::Tailscale(config) = &mut upstream.protocol else {
-            unreachable!()
-        };
-        insert_str_val(&mut config.value, "state-dir", "elsewhere");
-        assert_eq!(dirs_only(json!([{"name": "home"}]), &[upstream]), [None]);
-    }
-
-    #[test]
-    fn test_tailscale_rules_put_specific_routes_first() {
-        let outbounds = outbounds(json!([
-            {"name": "a", "domains": ["ts.net"], "cidrs": ["10.0.0.0/8", "fd00::/8"]},
-            {"name": "b", "domains": ["x.tail.ts.net", "nots.net"], "cidrs": ["10.1.2.0/24"]},
-            {"name": "c", "domains": ["tail.ts.net", "ts.net"], "cidrs": ["10.1.0.0/16", "10.9.9.9/8"]},
-        ]));
-        assert_eq!(
-            tailscale_rules(&outbounds, "Tailscale").unwrap(),
-            [
-                "DOMAIN-SUFFIX,x.tail.ts.net,b",
-                "DOMAIN-SUFFIX,tail.ts.net,c",
-                "DOMAIN-SUFFIX,ts.net,a",
-                "IP-CIDR,10.1.2.0/24,b,no-resolve",
-                "IP-CIDR,10.1.0.0/16,c,no-resolve",
-                "IP-CIDR,10.0.0.0/8,a,no-resolve",
-                "IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve",
-                "IP-CIDR6,fd00::/8,a,no-resolve",
-                "DOMAIN-SUFFIX,nots.net,b",
-                "IP-CIDR,100.64.0.0/10,Tailscale,no-resolve",
-            ]
-        );
     }
 
     #[test]
@@ -1679,26 +1104,6 @@ mod tests {
             assert!(proxy.get("reality-opts").is_none());
             assert!(proxy.get("support-x25519mlkem768").is_none());
         }
-    }
-
-    #[test]
-    fn test_tailscale_dns_owner_of_shared_domains() {
-        let outbounds = outbounds(json!([
-            {"name": "a", "domains": ["corp.example"]},
-            {"name": "b", "domains": ["corp.example", "*.TS.net"]},
-        ]));
-        let policy = tailscale_dns_policy(&outbounds).unwrap();
-        let entries: Vec<_> = policy
-            .iter()
-            .map(|(k, v)| (k.as_str().unwrap(), v.as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            entries,
-            [
-                ("+.ts.net", "tailscale://b"),
-                ("+.corp.example", "tailscale://a")
-            ]
-        );
     }
 
     #[test]
@@ -1948,5 +1353,461 @@ mod tests {
         );
         assert_eq!(config["proxy-groups"].as_sequence().unwrap().len(), 5);
         assert_eq!(group_members(&config, "Netflix-2")[0], "Proxy");
+    }
+
+    #[test]
+    fn test_nested_plugin_options_are_sorted() {
+        let nodes = parse_subscription(
+            "proxies: [{name: n, type: ss, server: h, port: 1, cipher: aes-128-gcm, password: p, \
+             plugin: v2ray-plugin, plugin-opts: {mode: websocket, headers: {z: 1, b: {d: 1, c: 2}}}}]",
+        )
+        .unwrap();
+        let config = generate(json!({}), nodes);
+        let text = serde_yaml::to_string(&config["proxies"][0]["plugin-opts"]).unwrap();
+        assert_eq!(
+            text,
+            "headers:\n  b:\n    c: 2\n    d: 1\n  z: 1\nmode: websocket\n"
+        );
+    }
+
+    /// The first node as `clash_proxies` returns it, and as it is in the Clash output
+    fn both_forms(subscription: &str) -> (Value, Value) {
+        let compile = |target: &str| {
+            crate::pipeline::compile(crate::pipeline::PipelineInput {
+                request: serde_json::from_value(json!({ "target": target })).unwrap(),
+                subscription_contents: vec![subscription.into()],
+                rule_set_contents: vec![],
+            })
+            .unwrap()
+        };
+        let (name, full) = clash_proxies(&compile("sing-box")).remove(0);
+        assert_eq!(full["name"], name.as_str());
+        let clash = generate_clash(&compile("clash")).unwrap();
+        let clash: Value = serde_yaml::from_str(&clash).unwrap();
+        (Value::Mapping(full), clash["proxies"][0].clone())
+    }
+
+    fn yaml(value: serde_json::Value) -> Value {
+        serde_yaml::to_value(value).unwrap()
+    }
+
+    #[test]
+    fn test_yaml_options_outside_the_typed_config() {
+        let reality = json!({"public-key": "K", "short-id": "ab"});
+        for (kind, key, value) in [
+            (
+                "vless",
+                "encryption",
+                json!("mlkem768x25519plus.native.0rtt.K"),
+            ),
+            (
+                "vless",
+                "xhttp-opts",
+                json!({"path": "/x", "mode": "auto", "headers": {"A": "b"}}),
+            ),
+            ("vless", "dialer-proxy", json!("Other")),
+            ("vless", "fingerprint", json!("aabb")),
+            (
+                "vless",
+                "ech-opts",
+                json!({"enable": true, "query-server-name": "e.example"}),
+            ),
+            (
+                "vless",
+                "smux",
+                json!({"enabled": true, "protocol": "h2mux"}),
+            ),
+            (
+                "vless",
+                "ws-opts",
+                json!({"path": "/", "headers": {"n": 1},
+                "max-early-data": 2048, "early-data-header-name": "E"}),
+            ),
+            (
+                "vless",
+                "ws-opts",
+                json!({"path": "/", "v2ray-http-upgrade": true}),
+            ),
+            ("vmess", "client-fingerprint", json!("chrome")),
+            ("vmess", "fingerprint", json!("aabb")),
+            ("vmess", "h2-opts", json!({"path": "/", "host": ["h"]})),
+            ("vmess", "http-opts", json!({"path": ["/"]})),
+            ("vmess", "alpn", json!(["h2"])),
+            ("trojan", "client-fingerprint", json!("chrome")),
+            (
+                "trojan",
+                "ss-opts",
+                json!({"enabled": true, "method": "aes-128-gcm"}),
+            ),
+            ("trojan", "alpn", json!(["h2"])),
+            ("ss", "udp-over-tcp", json!(true)),
+            ("ss", "smux", json!({"enabled": true})),
+            ("tuic", "heartbeat-interval", json!(10000)),
+            ("tuic", "ip", json!("192.0.2.1")),
+            ("socks5", "fingerprint", json!("aabb")),
+            ("http", "headers", json!({"A": "b"})),
+        ] {
+            let node = |with: bool| {
+                let mut node = json!({"name": "n", "type": kind, "server": "h", "port": 1,
+                    "uuid": "u", "password": "p"});
+                // What the typed config has of a transport does not differ.
+                if with {
+                    node[key] = value.clone();
+                }
+                both_forms(&json!({"proxies": [node]}).to_string())
+            };
+            let (full, clash) = node(true);
+            assert_eq!(full[key], yaml(value.clone()), "{kind} {key}");
+            assert_eq!(full["server"], "h");
+            if !matches!(key, "ws-opts" | "ech-opts") {
+                assert_eq!(clash, node(false).1, "{kind} {key}");
+            }
+        }
+
+        // The missing defaults are filled in, also inside options and for a null.
+        for kind in ["vmess", "trojan", "vless"] {
+            let node = json!({"name": "n", "type": kind, "server": "h", "port": 1, "uuid": "u",
+                "password": "p", "udp": null, "reality-opts": reality});
+            let (full, clash) = both_forms(&json!({"proxies": [node]}).to_string());
+            let mut expected = reality.clone();
+            expected["support-x25519mlkem768"] = json!(true);
+            assert_eq!(full["reality-opts"], yaml(expected), "{kind}");
+            assert_eq!(full["udp"], true);
+            assert_eq!(clash.get("reality-opts").is_some(), kind == "vless");
+        }
+        let (full, _) = both_forms(
+            "proxies: [{name: n, type: ss, server: h, port: 1, password: p, \
+             plugin: obfs, plugin-opts: mode=http;host=a}]",
+        );
+        assert_eq!(full["cipher"], "aes-256-gcm");
+        assert_eq!(
+            full["plugin-opts"],
+            yaml(json!({"mode": "http", "host": "a"}))
+        );
+    }
+
+    /// Mihomo ignores the case of an option and takes `_` for `-`.
+    #[test]
+    fn test_spelling_of_yaml_options() {
+        let base = |kind: &str| json!({"name": "n", "type": kind, "server": "h", "port": 1, "uuid": "u", "password": "p"});
+        for (kind, written, want) in [
+            (
+                "trojan",
+                json!({"skip_cert_verify": true, "Client_Fingerprint": "chrome", "SNI": "s"}),
+                json!({"skip-cert-verify": true, "client-fingerprint": "chrome", "sni": "s"}),
+            ),
+            (
+                "vmess",
+                json!({"alterid": 4, "Network": "ws", "ws_opts": {"Path": "/a", "max_early_data": 1,
+                    "Headers": {"X_Y": "1", "Host": "h"}}}),
+                json!({"alterId": 4, "network": "ws", "ws-opts": {"path": "/a", "max-early-data": 1,
+                    "headers": {"X_Y": "1", "Host": "h"}}}),
+            ),
+            (
+                "vless",
+                json!({"Reality_Opts": {"public_key": "K", "Short-Id": "ab"}}),
+                json!({"reality-opts": {"public-key": "K", "short-id": "ab", "support-x25519mlkem768": true}}),
+            ),
+            (
+                "vless",
+                json!({"reality-opts": {"public-key": "K", "support_x25519mlkem768": false}}),
+                json!({"reality-opts": {"public-key": "K", "support-x25519mlkem768": false}}),
+            ),
+            (
+                "hysteria",
+                json!({"auth_str": "a", "up_speed": 30, "UP": "1"}),
+                json!({"auth-str": "a", "up-speed": 30, "up": "1"}),
+            ),
+            (
+                "wireguard",
+                json!({"peers": [{"Public_Key": "K", "allowed_ips": ["::/0"]}]}),
+                json!({"peers": [{"public-key": "K", "allowed-ips": ["::/0"]}]}),
+            ),
+            (
+                "ss",
+                json!({"plugin": "shadow-tls", "Plugin_Opts": {"Host": "h", "skip_cert_verify": true}}),
+                json!({"plugin": "shadow-tls", "plugin-opts": {"host": "h", "skip-cert-verify": true}}),
+            ),
+            // The exact spelling counts, wherever it is and even if it has no value.
+            (
+                "trojan",
+                json!({"skip_cert_verify": true, "skip-cert-verify": false, "Skip-Cert-Verify": true}),
+                json!({"skip-cert-verify": false}),
+            ),
+            (
+                "trojan",
+                json!({"skip-cert-verify": null, "skip_cert_verify": true}),
+                json!({"skip-cert-verify": false}),
+            ),
+            (
+                "anytls",
+                json!({"client_fingerprint": "a", "Client-Fingerprint": "b"}),
+                json!({"client-fingerprint": "a"}),
+            ),
+        ] {
+            let mut node = base(kind);
+            let fields = written.as_object().unwrap().clone();
+            node.as_object_mut().unwrap().extend(fields);
+            let (full, _) = both_forms(&json!({"proxies": [node]}).to_string());
+            for (key, value) in want.as_object().unwrap() {
+                assert_eq!(full[key.as_str()], yaml(value.clone()), "{written}");
+            }
+            for key in written.as_object().unwrap().keys() {
+                let is_exact = want.get(key).is_some() || key == "plugin";
+                assert_eq!(full.get(key).is_some(), is_exact, "{key} in {written}");
+            }
+        }
+
+        // Also what is text whatever it looks like. The Clash output keeps the spelling, and the number.
+        let (full, clash) = both_forms(
+            "proxies: [{name: n, type: hysteria, server: h, port: 1, Auth_Str: 12e4, up: 1, down: 1}]",
+        );
+        assert_eq!(full["auth-str"], "12e4");
+        assert_eq!(clash["Auth_Str"], 120000.0);
+        assert!(clash.get("auth-str").is_none());
+    }
+
+    #[test]
+    fn test_hysteria2_yaml_is_complete_in_both_forms() {
+        let (full, clash) = both_forms(
+            "proxies: [{name: n, type: hysteria2, server: h, port: 1, password: p, ports: 2-9, \
+             hop-interval: 15-30, obfs: salamander, obfs-password: o, up: 10 Mbps}]",
+        );
+        assert_eq!(full, clash);
+        assert_eq!(full["hop-interval"], "15-30");
+    }
+
+    #[test]
+    fn test_unquoted_yaml_text() {
+        for text in [
+            "12345678",
+            "0123",
+            "00",
+            "12e4",
+            "1234e567",
+            "1_000",
+            "0x10",
+            "0o17",
+            "+12",
+            "1.10",
+            "true",
+            "12345678901234567890",
+        ] {
+            // The second node comes after one that is left out.
+            let subscription = format!(
+                "proxies:\n- {{name: no port, type: vless, server: h, port: x, uuid: u}}\n\
+                 - name: n\n  type: vless\n  server: h\n  port: 1\n  uuid: u\n  tls: true\n  \
+                 password: {text}\n  reality-opts:\n    public-key: K\n    short-id: {text}\n"
+            );
+            let (full, _) = both_forms(&subscription);
+            assert_eq!(full["reality-opts"]["short-id"], text);
+            assert_eq!(full["password"], text);
+            assert_eq!(full["port"], 1);
+            assert_eq!(full["tls"], true);
+        }
+        let (full, _) = both_forms(
+            "proxies: [{name: n, type: trojan, server: h, port: 1, password: 12e4, sni: ~}]",
+        );
+        assert_eq!(full["password"], "12e4");
+    }
+
+    #[test]
+    fn test_yaml_nodes_that_only_the_json_targets_get() {
+        let subscription = "proxies:\n\
+            - &a {name: ok, type: ss, server: h, port: 1, cipher: c, password: p, dialer-proxy: d}\n\
+            - {name: quoted, type: ss, server: h, port: '443', cipher: c, password: p}\n\
+            - {name: 0x10, type: ss, server: h, port: 1, cipher: c, password: p}\n\
+            - {<<: *a, name: merged}\n\
+            - {name: bad, type: ss, server: h, port: '70000', cipher: c, password: p}\n";
+        let names = |nodes: Vec<ProxyNode>| -> Vec<String> {
+            nodes.into_iter().map(|node| node.name).collect()
+        };
+        assert_eq!(names(parse_subscription(subscription).unwrap()), ["ok"]);
+        let nodes = crate::parser::parse_subscription_loosely(subscription).unwrap();
+        let merged = nodes[3].full.as_ref().unwrap();
+        assert_eq!(merged["dialer-proxy"], "d");
+        assert!(!merged.contains_key("<<"));
+        assert_eq!(nodes[1].full.as_ref().unwrap()["port"], 443);
+        assert_eq!(names(nodes), ["ok", "quoted", "0x10", "merged"]);
+    }
+
+    #[test]
+    fn test_link_options_outside_the_typed_config() {
+        let ws = |more: serde_json::Value| {
+            let mut options = json!({"path": "/p", "headers": {"Host": "h.example"}});
+            for (key, value) in more.as_object().unwrap() {
+                options[key] = value.clone();
+            }
+            json!({"network": "ws", "ws-opts": options})
+        };
+        let tls = json!({"client-fingerprint": "chrome", "fingerprint": "aabb",
+            "alpn": ["h2", "http/1.1"], "name-cert-verify": "v.example", "skip-cert-verify": true});
+        const TLS: &str = "fp=chrome&pcs=aabb&alpn=h2,http%2F1.1&vcn=v.example&insecure=1";
+        let reality = json!({"reality-opts": {"public-key": "K", "short-id": "ab",
+            "spider-x": "/", "support-x25519mlkem768": true}});
+        const REALITY: &str = "security=reality&pbk=K&sid=ab&spx=%2F";
+        let extra = json!({"headers": {"A": "b"}, "xPaddingBytes": "1-2", "noGRPCHeader": false,
+            "scMaxEachPostBytes": 5, "sessionKey": "", "xmux": {"maxConcurrency": "1-2"},
+            "downloadSettings": {"address": "d.example", "port": 444, "security": "reality",
+                "realitySettings": {"publicKey": "D", "serverName": "s.example"},
+                "xhttpSettings": {"path": "/d"}}});
+        let extra = percent_encode(&extra.to_string());
+        for (query, expected) in [
+            (
+                "encryption=mlkem768x25519plus.native.0rtt.K",
+                json!({"encryption": "mlkem768x25519plus.native.0rtt.K"}),
+            ),
+            (TLS, tls.clone()),
+            (REALITY, reality.clone()),
+            ("type=raw", json!({"network": "tcp"})),
+            (
+                "type=raw&headerType=http&host=h.example&path=%2Fp",
+                json!({"network": "http", "http-opts": {"method": "GET", "path": ["/p"],
+                    "headers": {"Host": ["h.example"]}}}),
+            ),
+            (
+                "type=ws&path=%2Fp&host=h.example&ed=2048",
+                ws(json!({"max-early-data": 2048,
+                    "early-data-header-name": "Sec-WebSocket-Protocol"})),
+            ),
+            (
+                "type=httpupgrade&path=%2Fp&host=h.example",
+                ws(json!({"v2ray-http-upgrade": true})),
+            ),
+            ("type=xhttp", json!({"network": "xhttp", "xhttp-opts": {}})),
+            (
+                "type=splithttp&path=%2Fp&host=h.example&mode=packet-up",
+                json!({"network": "xhttp",
+                    "xhttp-opts": {"path": "/p", "host": "h.example", "mode": "packet-up"}}),
+            ),
+            (
+                &format!("type=xhttp&path=%2Fp&extra={extra}"),
+                json!({"xhttp-opts": {"path": "/p", "headers": {"A": "b"},
+                    "no-grpc-header": false, "x-padding-bytes": "1-2",
+                    "sc-max-each-post-bytes": 5, "reuse-settings": {"max-concurrency": "1-2"},
+                    "download-settings": {"server": "d.example", "port": 444, "tls": true,
+                        "servername": "s.example", "reality-opts": {"public-key": "D"},
+                        "path": "/d"}}}),
+            ),
+            // Unknown parameters stay out.
+            (
+                "type=kcp&seed=x&what=y",
+                json!({"network": "kcp", "seed": null, "what": null}),
+            ),
+        ] {
+            let (full, _) = both_forms(&format!("vless://u@h:1?{query}#n"));
+            assert_fields(&full, &expected, query);
+            // These never reach the Clash output.
+            let (_, clash) = both_forms(&format!("vless://u@h:1?{query}#n"));
+            for key in [
+                "encryption",
+                "fingerprint",
+                "xhttp-opts",
+                "name-cert-verify",
+            ] {
+                assert!(clash.get(key).is_none(), "{query}");
+            }
+        }
+
+        let vmess = |more: serde_json::Value| {
+            let mut link = json!({"add": "h", "port": "1", "id": "u", "ps": "n"});
+            for (key, value) in more.as_object().unwrap() {
+                link[key] = value.clone();
+            }
+            use base64::Engine;
+            let text = base64::engine::general_purpose::STANDARD.encode(link.to_string());
+            format!("vmess://{text}")
+        };
+        for (link, expected) in [
+            (format!("trojan://p@h:1?{TLS}#n"), tls.clone()),
+            (format!("trojan://p@h:1?{REALITY}#n"), reality.clone()),
+            (
+                "trojan://p@h:1?type=httpupgrade&path=%2Fp&host=h.example#n".into(),
+                ws(json!({"v2ray-http-upgrade": true})),
+            ),
+            (
+                "trojan://p@h:1?encryption=ss%3Baes-128-gcm%3Ax%3Ay#n".into(),
+                json!({"ss-opts": {"enabled": true, "method": "aes-128-gcm", "password": "x:y"}}),
+            ),
+            (
+                vmess(
+                    json!({"tls": "tls", "fp": "chrome", "pcs": "aabb", "alpn": "h2,http/1.1",
+                "vcn": "v.example", "insecure": 1}),
+                ),
+                tls.clone(),
+            ),
+            (
+                vmess(json!({"tls": "reality", "sni": "s.example", "pbk": "K", "sid": "ab"})),
+                json!({"tls": true, "servername": "s.example", "reality-opts":
+                    {"public-key": "K", "short-id": "ab", "support-x25519mlkem768": true}}),
+            ),
+            (
+                vmess(json!({"net": "h2", "host": "h.example", "path": "/p"})),
+                json!({"network": "h2", "h2-opts": {"host": ["h.example"], "path": "/p"}}),
+            ),
+            (
+                vmess(json!({"net": "tcp", "type": "http", "host": "h.example", "path": "/p"})),
+                json!({"network": "http", "http-opts": {"method": "GET", "path": ["/p"],
+                    "headers": {"Host": ["h.example"]}}}),
+            ),
+            (
+                vmess(json!({"net": "httpupgrade", "host": "h.example", "path": "/p"})),
+                ws(json!({"v2ray-http-upgrade": true})),
+            ),
+            (
+                vmess(json!({"net": "xhttp", "type": "stream-up", "path": "/p"})),
+                json!({"network": "xhttp", "xhttp-opts": {"path": "/p", "mode": "stream-up"}}),
+            ),
+            (
+                vmess(json!({"net": "grpc", "type": "gun", "path": "svc"})),
+                json!({"network": "grpc", "grpc-opts": {"grpc-service-name": "svc"}}),
+            ),
+            (
+                "ss://YWVzLTEyOC1nY206cA@h:1?uot=1#n".into(),
+                json!({"udp-over-tcp": true}),
+            ),
+            (
+                "anytls://p@h:1?fp=chrome&hpkp=aabb&allowInsecure=1#n".into(),
+                json!({"client-fingerprint": "chrome", "fingerprint": "aabb",
+                    "skip-cert-verify": true}),
+            ),
+            (
+                "hysteria://h:1?auth=a&upmbps=10&downmbps=50&mport=2-9&peer=s.example#n".into(),
+                json!({"auth-str": "a", "up": "10", "down": "50", "ports": "2-9",
+                    "sni": "s.example"}),
+            ),
+            (
+                "hy2://p@h:1?mport=2-9&pinSHA256=aabb&upmbps=10#n".into(),
+                json!({"ports": "2-9", "fingerprint": "aabb", "up": "10"}),
+            ),
+            ("hy2://p@h:1?ports=3-4#n".into(), json!({"ports": "3-4"})),
+            (
+                "tuic://u:p@h:1?allow_insecure=1&reduce-rtt=1#n".into(),
+                json!({"skip-cert-verify": true, "reduce-rtt": true}),
+            ),
+            (
+                "socks://dTpwOnc@h:1#n".into(),
+                json!({"username": "u", "password": "p:w"}),
+            ),
+            (
+                "socks5://user@h:1#n".into(),
+                json!({"username": "user", "password": null}),
+            ),
+        ] {
+            assert_fields(&both_forms(&link).0, &expected, &link);
+        }
+    }
+
+    /// Null stands for a field that must not be there.
+    #[track_caller]
+    fn assert_fields(full: &Value, expected: &serde_json::Value, input: &str) {
+        for (key, value) in expected.as_object().unwrap() {
+            let got = full.get(key.as_str()).cloned().unwrap_or(Value::Null);
+            assert_eq!(got, yaml(value.clone()), "{key} of {input}");
+        }
+    }
+
+    fn percent_encode(text: &str) -> String {
+        percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
     }
 }

@@ -1,15 +1,27 @@
 use crate::cache::FileCache;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use ssconv_core::error::SsconvError;
 use ssconv_core::model::RuleSetSource;
 use ssconv_core::parser;
 use ssconv_core::pipeline::PipelineInput;
-use ssconv_core::request::ConversionRequest;
-use ssconv_core::rule;
+use ssconv_core::request::{ConversionRequest, OutputTarget};
+use ssconv_core::rule::{self, RuleSetFetch};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 /// Maximum size for a single fetched rule file: 3 MiB.
 const MAX_RULE_FILE_BYTES: usize = 3 * 1024 * 1024;
+
+/// Maximum size for a preset fetched for a JSON target: 8 MiB (`geoip:us` has 4.5 MB).
+const MAX_PRESET_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum size of all rule files of one conversion to a JSON target: 64 MiB.
+/// This only limits how much text is fetched and held. Parsed rules take many times more
+/// memory than their text; the core limits their number.
+const MAX_TOTAL_RULE_TEXT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Rule files fetched at the same time within one conversion.
+const MAX_CONCURRENT_RULE_FETCHES: usize = 8;
 
 /// Maximum size for a single subscription body: 4 MiB.
 const MAX_SUBSCRIPTION_BYTES: usize = 4 * 1024 * 1024;
@@ -51,6 +63,8 @@ impl UpstreamHeaders {
 /// Result of a full conversion: generated config body + upstream headers.
 pub struct ConvertOutput {
     pub body: String,
+    pub content_type: &'static str,
+    pub warnings: Vec<String>,
     pub upstream_headers: UpstreamHeaders,
 }
 
@@ -58,25 +72,62 @@ pub struct ConvertOutput {
 pub struct ConversionService {
     http_client: reqwest::Client,
     cache: Arc<FileCache>,
-    allow_private_ips: bool,
+    pub(crate) allow_private_ips: bool,
 }
 
-/// Structured service errors so the HTTP layer can map client errors (400)
-/// separately from upstream/network failures (502) and internal errors (500).
+/// Lets the HTTP layer map client errors (400) separately from upstream/network
+/// failures (502) and internal errors (500).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    BadRequest,
+    BadGateway,
+    Internal,
+}
+
 #[derive(Debug)]
-pub enum ServiceError {
-    BadRequest(String),
-    BadGateway(String),
-    Internal(String),
+pub struct ServiceError {
+    pub kind: ErrorKind,
+    /// For whoever made the request
+    pub message: String,
+    /// For whoever has only a short link: says nothing about what the request contains
+    pub public_message: String,
+}
+
+impl ServiceError {
+    /// An error whose text is the same for everyone, so it must not quote the request.
+    fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self {
+            kind,
+            public_message: message.clone(),
+            message,
+        }
+    }
+
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::BadRequest, message)
+    }
+
+    fn bad_gateway(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::BadGateway, message)
+    }
+
+    /// Say what could not be fetched, for the two audiences.
+    fn about(self, subject: &str, public_subject: &str) -> Self {
+        Self {
+            kind: self.kind,
+            message: format!("{subject} cannot be fetched: {}", self.message),
+            public_message: format!(
+                "{public_subject} cannot be fetched: {}",
+                self.public_message
+            ),
+        }
+    }
 }
 
 impl std::fmt::Display for ServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ServiceError::BadRequest(msg)
-            | ServiceError::BadGateway(msg)
-            | ServiceError::Internal(msg) => write!(f, "{msg}"),
-        }
+        f.write_str(&self.message)
     }
 }
 
@@ -84,17 +135,23 @@ impl std::error::Error for ServiceError {}
 
 impl From<SsconvError> for ServiceError {
     fn from(e: SsconvError) -> Self {
-        match e {
+        let (kind, public_message) = match &e {
+            SsconvError::InvalidSubscription(_) | SsconvError::InvalidProxyLink(_) => (
+                ErrorKind::BadRequest,
+                "the subscriptions have no nodes this client can use",
+            ),
             SsconvError::InvalidRequest(_)
             | SsconvError::InvalidRule(_)
-            | SsconvError::InvalidSubscription(_)
-            | SsconvError::InvalidProxyLink(_)
-            | SsconvError::Encoding(_)
-            | SsconvError::Parse(_) => ServiceError::BadRequest(e.to_string()),
-            SsconvError::RuleFetchFailed { .. } | SsconvError::RuleCacheMiss(_) => {
-                ServiceError::BadGateway(e.to_string())
-            }
-            SsconvError::Generator(_) => ServiceError::Internal(e.to_string()),
+            | SsconvError::Encoding(_) => (
+                ErrorKind::BadRequest,
+                "the stored request does not work for this client",
+            ),
+            SsconvError::Generator(_) => (ErrorKind::Internal, "internal conversion error"),
+        };
+        Self {
+            kind,
+            message: e.to_string(),
+            public_message: public_message.into(),
         }
     }
 }
@@ -115,32 +172,44 @@ impl ConversionService {
         }
     }
 
+    /// Everything that can be checked without network access.
+    pub fn check(&self, request: &ConversionRequest) -> Result<(), ServiceError> {
+        request.validate_tailscale()?;
+        for rs in &request.rule_sets {
+            rule::validate_rule_source(rs)?;
+        }
+        for (index, url) in request.subscriptions.iter().enumerate() {
+            if !is_inline_node(url) {
+                parse_fetch_url(url, self.allow_private_ips)
+                    .map_err(|e| about_subscription(e, index))?;
+            }
+        }
+        for (index, fetch) in rule::rule_sets_to_fetch(request)?.iter().enumerate() {
+            parse_fetch_url(&fetch.url, self.allow_private_ips)
+                .map_err(|e| about_rule_set(e, fetch, index))?;
+        }
+        Ok(())
+    }
+
     /// Execute a full conversion: validate → fetch → parse → compile → generate.
     pub async fn convert(&self, request: ConversionRequest) -> Result<ConvertOutput, ServiceError> {
-        // 0. Validate Tailscale outbounds and rule sources upfront before performing any
-        // network requests.
-        request.validate_tailscale().map_err(ServiceError::from)?;
-        for rs in &request.rule_sets {
-            rule::validate_rule_source(rs).map_err(ServiceError::from)?;
-        }
+        self.check(&request)?;
 
-        // 1. Fetch all subscriptions — never cached.
-        let (sub_contents, upstream_headers) =
+        // Subscriptions are never cached, rule sets are.
+        let (subscription_contents, upstream_headers) =
             self.fetch_subscriptions(&request.subscriptions).await?;
+        let rule_set_contents = self.fetch_rule_sets(&request).await?;
 
-        // 2. Fetch inline rule-sets — cached.
-        let rule_set_contents = self.fetch_inline_rule_sets(&request.rule_sets).await?;
-
-        // 3. Run pipeline
-        let input = PipelineInput {
+        let content_type = request.target.content_type();
+        let generated = ssconv_core::pipeline::convert_with_warnings(PipelineInput {
             request,
-            subscription_contents: sub_contents,
+            subscription_contents,
             rule_set_contents,
-        };
-
-        let body = ssconv_core::pipeline::convert(input).map_err(ServiceError::from)?;
+        })?;
         Ok(ConvertOutput {
-            body,
+            body: generated.body,
+            content_type,
+            warnings: generated.warnings,
             upstream_headers,
         })
     }
@@ -153,14 +222,16 @@ impl ConversionService {
     ) -> Result<(Vec<String>, UpstreamHeaders), ServiceError> {
         let mut contents = Vec::with_capacity(urls.len());
         let mut merged = UpstreamHeaders::default();
-        for url in urls {
-            // Never treat http(s):// subscription URLs (including those with basic auth)
-            // as raw proxy links; only non-HTTP proxy schemes are accepted inline.
-            if !is_http_url(url) && parser::parse_proxy_link(url).is_ok() {
+        for (index, url) in urls.iter().enumerate() {
+            if is_inline_node(url) {
                 contents.push(url.to_string());
                 continue;
             }
-            let (content, headers) = self.fetch_subscription(url).await?;
+            tracing::info!("fetching subscription {} from {}", index + 1, host_of(url));
+            let (content, headers) = self
+                .fetch_subscription(url)
+                .await
+                .map_err(|e| about_subscription(e, index))?;
             merged.merge_first_wins(&headers);
             contents.push(content);
         }
@@ -172,86 +243,90 @@ impl ConversionService {
         &self,
         url: &str,
     ) -> Result<(String, UpstreamHeaders), ServiceError> {
-        tracing::info!("fetching subscription: {url}");
         let resp = self.send_validated_request(url).await?;
-
-        if !resp.status().is_success() {
-            return Err(ServiceError::BadGateway(format!(
-                "upstream returned HTTP {} for {url}",
-                resp.status()
-            )));
-        }
-
         // Capture upstream headers before consuming the body.
         let upstream = extract_upstream_headers(&resp);
-        let content = read_body_limited(resp, MAX_SUBSCRIPTION_BYTES, url).await?;
+        let content = read_body_limited(resp, MAX_SUBSCRIPTION_BYTES).await?;
         Ok((content, upstream))
     }
 
-    /// Fetch inline rule-sets with cache + stale fallback + size enforcement.
-    async fn fetch_inline_rule_sets(
+    /// Fetch the rule sets this request and target need, in order.
+    async fn fetch_rule_sets(
         &self,
-        rule_sets: &[RuleSetSource],
+        request: &ConversionRequest,
     ) -> Result<Vec<(RuleSetSource, String)>, ServiceError> {
-        let mut results = Vec::new();
-        for rs in rule_sets {
-            if !rs.inline {
-                continue; // rule-providers are handled by the generator
+        let clash = request.target == OutputTarget::Clash;
+        let fetches = rule::rule_sets_to_fetch(request)?;
+        let pending: Vec<_> = fetches
+            .iter()
+            .enumerate()
+            .map(|(index, fetch)| self.fetch_rule_set(fetch, index, clash))
+            .collect();
+        let mut pending = stream::iter(pending).buffered(MAX_CONCURRENT_RULE_FETCHES);
+
+        let mut results = Vec::with_capacity(fetches.len());
+        let mut total = 0;
+        while let Some(content) = pending.try_next().await? {
+            total += content.len();
+            if !clash && total > MAX_TOTAL_RULE_TEXT_BYTES {
+                return Err(ServiceError::bad_request(format!(
+                    "the rule sets are too large together (> {MAX_TOTAL_RULE_TEXT_BYTES} bytes)"
+                )));
             }
-            let (url, _behavior) = rule::resolve_rule_source(rs);
-            match self.fetch_rule_with_cache(&url).await {
-                Ok(content) => results.push((rs.clone(), content)),
-                Err(ServiceError::BadRequest(msg)) => {
-                    // Never mask client-input/SSRF errors with stale cache.
-                    return Err(ServiceError::BadRequest(msg));
-                }
-                Err(e) => {
-                    // Try stale cache as fallback for transient upstream errors
-                    if let Some(stale) = self.cache.get_stale(&url) {
-                        tracing::warn!(
-                            "rule fetch failed for {}, using stale cache: {e}",
-                            rs.source
-                        );
-                        results.push((rs.clone(), stale.content));
-                    } else {
-                        return Err(ServiceError::BadGateway(format!(
-                            "rule fetch failed for {} with no cache fallback: {e}",
-                            rs.source
-                        )));
-                    }
-                }
-            }
+            results.push((fetches[results.len()].rule_set.clone(), content));
         }
         Ok(results)
     }
 
-    /// Fetch a rule file with cache. Enforces SSRF protection and streaming size limit.
-    async fn fetch_rule_with_cache(&self, url: &str) -> Result<String, ServiceError> {
+    /// Fetch one rule file, with cache and stale fallback.
+    async fn fetch_rule_set(
+        &self,
+        fetch: &RuleSetFetch<'_>,
+        index: usize,
+        clash: bool,
+    ) -> Result<String, ServiceError> {
+        let max_bytes = if fetch.preset && !clash {
+            MAX_PRESET_FILE_BYTES
+        } else {
+            MAX_RULE_FILE_BYTES
+        };
+        let name = rule_set_name(fetch);
+        match self
+            .fetch_rule_with_cache(&fetch.url, &name, max_bytes)
+            .await
+        {
+            // Never mask client-input/SSRF errors with stale cache.
+            Err(e) if e.kind == ErrorKind::BadGateway => match self.cache.get_stale(&fetch.url) {
+                Some(stale) => {
+                    tracing::warn!("rule set {name}: {e}; using stale cache");
+                    Ok(stale.content)
+                }
+                None => Err(about_rule_set(e, fetch, index)),
+            },
+            result => result.map_err(|e| about_rule_set(e, fetch, index)),
+        }
+    }
+
+    async fn fetch_rule_with_cache(
+        &self,
+        url: &str,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<String, ServiceError> {
         // Always validate URL before checking cache so SSRF-blocked URLs are rejected immediately.
-        let _ = validate_fetch_url(url, self.allow_private_ips).await?;
+        validate_fetch_url(url, self.allow_private_ips).await?;
 
         if let Some(entry) = self.cache.get(url) {
-            tracing::debug!("cache hit: {url}");
+            tracing::debug!("rule set {name}: cache hit");
             return Ok(entry.content);
         }
 
-        match self.fetch_remote_limited(url, MAX_RULE_FILE_BYTES).await {
-            Ok(content) => {
-                if let Err(e) = self.cache.set(url, &content) {
-                    tracing::warn!("failed to cache {url}: {e}");
-                }
-                Ok(content)
-            }
-            Err(ServiceError::BadRequest(msg)) => Err(ServiceError::BadRequest(msg)),
-            Err(e) => {
-                if let Some(stale) = self.cache.get_stale(url) {
-                    tracing::warn!("fetch failed for {url}, using stale cache: {e}");
-                    Ok(stale.content)
-                } else {
-                    Err(e)
-                }
-            }
+        tracing::info!("fetching rule set {name}");
+        let content = self.fetch_remote_limited(url, max_bytes).await?;
+        if let Err(e) = self.cache.set(url, &content) {
+            tracing::warn!("rule set {name}: not cached: {e}");
         }
+        Ok(content)
     }
 
     /// Fetch a URL with SSRF checks and streaming size cap.
@@ -261,84 +336,110 @@ impl ConversionService {
         url: &str,
         max_bytes: usize,
     ) -> Result<String, ServiceError> {
-        tracing::info!("fetching: {url}");
-        let resp = self.send_validated_request(url).await?;
-
-        if !resp.status().is_success() {
-            return Err(ServiceError::BadGateway(format!(
-                "upstream returned HTTP {} for {url}",
-                resp.status()
-            )));
-        }
-
-        read_body_limited(resp, max_bytes, url).await
+        read_body_limited(self.send_validated_request(url).await?, max_bytes).await
     }
 
     /// Perform an HTTP GET with manual redirect following so every hop (and the
     /// actual connected peer IP) is validated against SSRF rules.
+    /// Anything but a success status is an error.
     async fn send_validated_request(
         &self,
         raw_url: &str,
     ) -> Result<reqwest::Response, ServiceError> {
         let mut current_url = validate_fetch_url(raw_url, self.allow_private_ips).await?;
 
-        for redirect_count in 0..=MAX_REDIRECTS {
+        for _ in 0..=MAX_REDIRECTS {
             let resp = self
                 .http_client
                 .get(current_url.clone())
                 .header("User-Agent", concat!("ssconv/", env!("CARGO_PKG_VERSION")))
                 .send()
                 .await
-                .map_err(|e| {
-                    ServiceError::BadGateway(format!("http request failed for {current_url}: {e}"))
-                })?;
+                .map_err(|e| transfer_error(&e))?;
 
             // Defense in depth against DNS rebinding or a client constructed without Policy::none().
             if !self.allow_private_ips {
                 if let Some(remote) = resp.remote_addr()
                     && is_blocked_ip(remote.ip())
                 {
-                    return Err(ServiceError::BadRequest(format!(
-                        "refusing connection to non-public address: {}",
-                        remote.ip()
-                    )));
+                    return Err(non_public_address());
                 }
                 if resp.url() != &current_url {
-                    let _ = validate_fetch_url(resp.url().as_str(), false).await?;
+                    validate_fetch_url(resp.url().as_str(), false).await?;
                 }
             }
 
             if resp.status().is_redirection() {
-                if redirect_count == MAX_REDIRECTS {
-                    return Err(ServiceError::BadGateway(format!(
-                        "too many redirects (>{MAX_REDIRECTS}) for {raw_url}"
-                    )));
-                }
-                let Some(location) = resp
+                let next_url = resp
                     .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|v| v.to_str().ok())
-                else {
-                    return Err(ServiceError::BadGateway(format!(
-                        "redirect response missing Location header for {current_url}"
-                    )));
-                };
-                let next_url = current_url.join(location).map_err(|e| {
-                    ServiceError::BadGateway(format!(
-                        "invalid redirect Location '{location}' from {current_url}: {e}"
-                    ))
-                })?;
+                    .and_then(|location| current_url.join(location).ok())
+                    .ok_or_else(|| {
+                        ServiceError::bad_gateway("upstream sent a redirect without a valid target")
+                    })?;
                 current_url = validate_fetch_url(next_url.as_str(), self.allow_private_ips).await?;
                 continue;
             }
 
+            if !resp.status().is_success() {
+                return Err(ServiceError::bad_gateway(format!(
+                    "upstream returned HTTP {}",
+                    resp.status()
+                )));
+            }
             return Ok(resp);
         }
 
-        Err(ServiceError::BadGateway(format!(
-            "too many redirects for {raw_url}"
+        Err(ServiceError::bad_gateway(format!(
+            "too many redirects (>{MAX_REDIRECTS})"
         )))
     }
+}
+
+// Errors and log lines name a subscription by its number and a rule set by its preset
+// name or host: everything else in a URL can be a secret.
+
+fn about_subscription(e: ServiceError, index: usize) -> ServiceError {
+    let subject = format!("subscription {}", index + 1);
+    e.about(&subject, &subject)
+}
+
+fn about_rule_set(e: ServiceError, fetch: &RuleSetFetch<'_>, index: usize) -> ServiceError {
+    e.about(
+        &format!("rule set {}", rule_set_name(fetch)),
+        &format!("rule set {}", index + 1),
+    )
+}
+
+fn rule_set_name(fetch: &RuleSetFetch<'_>) -> String {
+    if fetch.preset {
+        fetch.rule_set.source.clone()
+    } else {
+        format!("from {}", host_of(&fetch.url))
+    }
+}
+
+fn host_of(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(String::from))
+        .unwrap_or_else(|| "an invalid URL".into())
+}
+
+/// reqwest's own messages contain the URL.
+fn transfer_error(e: &reqwest::Error) -> ServiceError {
+    ServiceError::bad_gateway(if e.is_timeout() {
+        "the request timed out"
+    } else if e.is_connect() {
+        "the connection failed"
+    } else {
+        "the transfer failed"
+    })
+}
+
+fn non_public_address() -> ServiceError {
+    ServiceError::bad_request("non-public addresses are not allowed")
 }
 
 /// Read an HTTP response body incrementally via `chunk()`, aborting before
@@ -346,119 +447,89 @@ impl ConversionService {
 async fn read_body_limited(
     mut resp: reqwest::Response,
     max_bytes: usize,
-    url: &str,
 ) -> Result<String, ServiceError> {
-    if let Some(len) = resp.content_length()
-        && len > max_bytes as u64
-    {
-        return Err(ServiceError::BadGateway(format!(
-            "response too large ({len} bytes > {max_bytes} bytes): {url}"
-        )));
+    let too_large =
+        || ServiceError::bad_gateway(format!("the response is too large (> {max_bytes} bytes)"));
+    let announced = resp.content_length().unwrap_or(0);
+    if announced > max_bytes as u64 {
+        return Err(too_large());
     }
 
-    let initial_cap = resp
-        .content_length()
-        .map(|len| (len as usize).min(max_bytes).min(64 * 1024))
-        .unwrap_or(0);
-    let mut buf = Vec::with_capacity(initial_cap);
-
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| ServiceError::BadGateway(format!("reading response body from {url}: {e}")))?
-    {
+    let mut buf = Vec::with_capacity((announced as usize).min(64 * 1024));
+    while let Some(chunk) = resp.chunk().await.map_err(|e| transfer_error(&e))? {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(ServiceError::BadGateway(format!(
-                "response too large (> {max_bytes} bytes): {url}"
-            )));
+            return Err(too_large());
         }
         buf.extend_from_slice(&chunk);
     }
 
-    String::from_utf8(buf).map_err(|e| {
-        ServiceError::BadGateway(format!("response is not valid UTF-8 from {url}: {e}"))
-    })
+    String::from_utf8(buf).map_err(|_| ServiceError::bad_gateway("the response is not valid UTF-8"))
 }
 
-fn is_http_url(s: &str) -> bool {
-    let lower = s.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+/// Whether a subscription entry is a node link rather than a URL to fetch.
+/// http(s):// URLs (including those with basic auth) are never node links.
+fn is_inline_node(entry: &str) -> bool {
+    let lower = entry.trim().to_ascii_lowercase();
+    !lower.starts_with("http://")
+        && !lower.starts_with("https://")
+        && parser::parse_proxy_link(entry).is_ok()
 }
 
-/// Validate a fetch URL's scheme, host, and resolved IP addresses.
-pub(crate) async fn validate_fetch_url(
-    raw_url: &str,
-    allow_private_ips: bool,
-) -> Result<reqwest::Url, ServiceError> {
+/// Parse a fetch URL and check its scheme and host, as far as that works without DNS.
+fn parse_fetch_url(raw_url: &str, allow_private_ips: bool) -> Result<reqwest::Url, ServiceError> {
     let url = reqwest::Url::parse(raw_url)
-        .map_err(|e| ServiceError::BadRequest(format!("invalid URL '{raw_url}': {e}")))?;
-
-    match url.scheme() {
-        "http" | "https" => {}
-        scheme => {
-            return Err(ServiceError::BadRequest(format!(
-                "unsupported URL scheme '{scheme}': only http and https are allowed"
-            )));
-        }
-    }
-
-    let Some(host_str) = url.host_str() else {
-        return Err(ServiceError::BadRequest(format!(
-            "URL missing host: '{raw_url}'"
-        )));
-    };
-
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        .ok_or_else(|| ServiceError::bad_request("it is not a valid http or https URL"))?;
     if allow_private_ips {
         return Ok(url);
     }
 
-    let trimmed_host = host_str
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host_str);
+    let host = bare_host(&url);
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.parse::<IpAddr>().is_ok_and(is_blocked_ip)
+        || normalized == "localhost"
+        || [".localhost", ".local", ".internal"]
+            .iter()
+            .any(|suffix| normalized.ends_with(suffix))
+    {
+        return Err(non_public_address());
+    }
+    Ok(url)
+}
 
-    if let Ok(ip) = trimmed_host.parse::<IpAddr>() {
-        if is_blocked_ip(ip) {
-            return Err(ServiceError::BadRequest(format!(
-                "refusing to fetch from non-public IP address: {ip}"
-            )));
-        }
+/// The host without the brackets of an IPv6 address.
+fn bare_host(url: &reqwest::Url) -> &str {
+    let host = url.host_str().unwrap_or_default();
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// Validate a fetch URL's scheme, host, and resolved IP addresses.
+async fn validate_fetch_url(
+    raw_url: &str,
+    allow_private_ips: bool,
+) -> Result<reqwest::Url, ServiceError> {
+    let url = parse_fetch_url(raw_url, allow_private_ips)?;
+    let host = bare_host(&url);
+    if allow_private_ips || host.parse::<IpAddr>().is_ok() {
         return Ok(url);
     }
 
-    let domain = trimmed_host;
-    let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
-    if normalized == "localhost"
-        || normalized.ends_with(".localhost")
-        || normalized.ends_with(".local")
-        || normalized.ends_with(".internal")
-    {
-        return Err(ServiceError::BadRequest(format!(
-            "refusing to fetch from local/internal hostname: {domain}"
-        )));
-    }
-
     let port = url.port_or_known_default().unwrap_or(80);
-    let addrs = tokio::net::lookup_host((domain, port)).await.map_err(|e| {
-        ServiceError::BadGateway(format!("DNS resolution failed for {domain}: {e}"))
-    })?;
-
-    let mut resolved_any = false;
-    for addr in addrs {
-        resolved_any = true;
-        if is_blocked_ip(addr.ip()) {
-            return Err(ServiceError::BadRequest(format!(
-                "refusing to fetch '{domain}': resolves to non-public IP {}",
-                addr.ip()
-            )));
-        }
+    let unresolved = || ServiceError::bad_gateway("DNS resolution failed");
+    let mut addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| unresolved())?
+        .peekable();
+    if addrs.peek().is_none() {
+        return Err(unresolved());
     }
-    if !resolved_any {
-        return Err(ServiceError::BadGateway(format!(
-            "DNS resolution returned no addresses for {domain}"
-        )));
+    if addrs.any(|addr| is_blocked_ip(addr.ip())) {
+        return Err(non_public_address());
     }
-
+    drop(addrs);
     Ok(url)
 }
 
@@ -590,14 +661,14 @@ mod tests {
             ..Default::default()
         };
         let err = service.convert(request.clone()).await.err().unwrap();
-        assert!(matches!(err, ServiceError::BadGateway(_)), "got {err:?}");
+        assert!(err.kind == ErrorKind::BadGateway, "got {err:?}");
 
         request.tailscale_outbounds = vec![TailscaleOutboundConfig {
             state_dir: Some("../foo".into()),
             ..Default::default()
         }];
         let err = service.convert(request).await.err().unwrap();
-        assert!(matches!(err, ServiceError::BadRequest(_)), "got {err:?}");
+        assert!(err.kind == ErrorKind::BadRequest, "got {err:?}");
         assert!(err.to_string().contains("state_dir"), "got {err}");
     }
 
@@ -620,7 +691,7 @@ mod tests {
                 .await
                 .expect_err(&format!("expected {blocked} to be blocked"));
             assert!(
-                matches!(err, ServiceError::BadRequest(_)),
+                err.kind == ErrorKind::BadRequest,
                 "expected BadRequest for {blocked}, got {err:?}"
             );
         }
@@ -694,7 +765,7 @@ mod tests {
         let url = format!("http://{addr}/huge");
         let err = service.fetch_remote_limited(&url, 4096).await.unwrap_err();
         server.abort();
-        assert!(matches!(err, ServiceError::BadGateway(_)));
+        assert!(err.kind == ErrorKind::BadGateway);
         assert!(err.to_string().contains("too large"));
     }
 
@@ -708,7 +779,7 @@ mod tests {
             .fetch_remote_limited(&format!("http://{addr}/start"), 1024)
             .await
             .unwrap_err();
-        assert!(matches!(err, ServiceError::BadRequest(_)));
+        assert!(err.kind == ErrorKind::BadRequest);
         drop(listener);
 
         // Also test redirect cap (looping 302) with allow_private_ips=true
@@ -733,7 +804,111 @@ mod tests {
             .await
             .unwrap_err();
         loop_server.abort();
-        assert!(matches!(err, ServiceError::BadGateway(_)));
+        assert!(err.kind == ErrorKind::BadGateway);
         assert!(err.to_string().contains("too many redirects"));
+    }
+
+    /// A server that answers every path with that path, `/fail...` with an error,
+    /// and counts how many requests it has open at once.
+    async fn spawn_echo() -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let peak = Arc::new(AtomicUsize::new(0));
+        let open = Arc::new(AtomicUsize::new(0));
+        let seen = peak.clone();
+        let app = axum::Router::new().fallback(async move |uri: axum::http::Uri| {
+            // Only numbered files count: a late request of another test can end up at a reused port.
+            if let Ok(n) = uri.path()[1..].parse::<u64>() {
+                let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                // Earlier files take longer, so the order of arrival is not the requested one.
+                tokio::time::sleep(Duration::from_millis(60 - 2 * n.min(25))).await;
+                open.fetch_sub(1, Ordering::SeqCst);
+            }
+            if uri.path().starts_with("/fail") {
+                Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+            } else {
+                Ok(uri.path().to_string())
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (addr, seen)
+    }
+
+    fn rule_request(urls: impl IntoIterator<Item = String>) -> ConversionRequest {
+        ConversionRequest {
+            rule_sets: urls
+                .into_iter()
+                .map(|source| RuleSetSource {
+                    source,
+                    policy: "Proxy".into(),
+                    behavior: ssconv_core::model::RuleBehavior::Classical,
+                    inline: true,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn rule_sets_are_fetched_in_parallel_and_returned_in_order() {
+        let (addr, peak) = spawn_echo().await;
+        let (service, _tmp) = test_service(true);
+        let request = rule_request((0..20).map(|n| format!("http://{addr}/{n}")));
+        let fetched = service.fetch_rule_sets(&request).await.unwrap();
+        assert_eq!(fetched.len(), 20);
+        for (n, (rule_set, content)) in fetched.iter().enumerate() {
+            assert_eq!(rule_set.source, format!("http://{addr}/{n}"));
+            assert_eq!(*content, format!("/{n}"));
+        }
+        let peak = peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(peak > 1 && peak <= MAX_CONCURRENT_RULE_FETCHES, "{peak}");
+    }
+
+    #[tokio::test]
+    async fn stale_rules_replace_failed_fetches_but_not_refused_ones() {
+        let (addr, _) = spawn_echo().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let url = format!("http://{addr}/fail-secret");
+        let request = rule_request([url.clone()]);
+        // Everything in this cache has expired.
+        let service = |allow_private_ips| {
+            let cache = FileCache::new(tmp.path().into(), Duration::ZERO, DEFAULT_MAX_CACHE_BYTES);
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let cache = Arc::new(cache.unwrap());
+            ConversionService::with_allow_private_ips(client, cache, allow_private_ips)
+        };
+        let err = service(true).fetch_rule_sets(&request).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::BadGateway);
+        assert_eq!(
+            err.message,
+            "rule set from 127.0.0.1 cannot be fetched: upstream returned HTTP 500 Internal Server Error"
+        );
+        assert_eq!(
+            err.public_message,
+            "rule set 1 cannot be fetched: upstream returned HTTP 500 Internal Server Error"
+        );
+
+        service(true).cache.set(&url, "old").unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let fetched = service(true).fetch_rule_sets(&request).await.unwrap();
+        assert_eq!(fetched[0].1, "old");
+        let err = service(false).fetch_rule_sets(&request).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::BadRequest);
+    }
+
+    #[tokio::test]
+    async fn rule_sets_for_json_targets_have_a_total_limit() {
+        let (service, _tmp) = test_service(true);
+        let content = "x".repeat(MAX_PRESET_FILE_BYTES);
+        let mut request = rule_request((0..9).map(|n| format!("http://127.0.0.1:1/{n}.list")));
+        for rule_set in &request.rule_sets {
+            service.cache.set(&rule_set.source, &content).unwrap();
+        }
+        assert_eq!(service.fetch_rule_sets(&request).await.unwrap().len(), 9);
+        request.target = OutputTarget::V2ray;
+        let err = service.fetch_rule_sets(&request).await.unwrap_err();
+        assert!(err.message.contains("too large together"), "{err}");
     }
 }

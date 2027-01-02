@@ -8,7 +8,7 @@
 # Actions:
 #   install   (default) Install or reinstall ssconv
 #   upgrade   Upgrade to the latest (or specified) version
-#   uninstall Remove ssconv, its service, user, and data
+#   uninstall Remove ssconv, its service, user, and data (including short links)
 #   check     Show installed vs latest version
 #   help      Print this help message
 #
@@ -104,7 +104,7 @@ Usage:
 Actions:
   install   (default) Install or reinstall ssconv
   upgrade   Upgrade to the latest (or specified) version
-  uninstall Remove ssconv, its service, user, and data
+  uninstall Remove ssconv, its service, user, and data (including short links)
   check     Show installed vs latest version
   help      Print this help message
 
@@ -120,6 +120,8 @@ Installed layout:
   Binary:   /usr/local/bin/ssconv
   Config:   /etc/ssconv/ssconv.env
   Data:     /var/lib/ssconv/
+    cache/    Downloaded rule sets
+    profiles/ Hosted short links (back these up; they cannot be recreated)
   Service:  /etc/systemd/system/ssconv.service
 
 Examples:
@@ -497,7 +499,7 @@ do_upgrade() {
 }
 
 do_uninstall() {
-    info "This will remove ssconv binary, service, user, and data."
+    info "This will remove the ssconv binary and service, and, if you agree, its config, data and user."
     if ! confirm "Are you sure?"; then
         die "Aborted."
     fi
@@ -525,7 +527,7 @@ do_uninstall() {
     fi
 
     # Remove config and data
-    if confirm "Remove config (${CONFIG_DIR}) and data (${DATA_DIR})?"; then
+    if confirm "Remove config (${CONFIG_DIR}) and data (${DATA_DIR}), including all stored short links?"; then
         rm -rf "$CONFIG_DIR" "$DATA_DIR"
         info "Config and data removed."
     else

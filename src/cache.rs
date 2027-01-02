@@ -1,4 +1,6 @@
+use crate::profiles::create_private_file;
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,7 +109,8 @@ impl FileCache {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let meta = format!("cached_at={now}\nurl={url}\n");
+        // Without the URL, which can contain a token.
+        let meta = format!("cached_at={now}\n");
         atomic_write(&self.dir, &meta_path, meta.as_bytes())?;
         Ok(())
     }
@@ -199,7 +202,9 @@ struct CacheFileEntry {
 fn atomic_write(dir: &Path, dest: &Path, data: &[u8]) -> std::io::Result<()> {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".tmp-{}-{seq}", std::process::id()));
-    if let Err(e) = std::fs::write(&tmp, data) {
+    // In a container, an earlier process can have had the same ID and left this file.
+    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = create_private_file(&tmp).and_then(|mut file| file.write_all(data)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -294,6 +299,33 @@ mod tests {
         // "b" and "c" should still exist
         assert!(cache.get_stale("http://b").is_some());
         assert!(cache.get_stale("http://c").is_some());
+    }
+
+    #[test]
+    fn test_cache_files_are_private_and_do_not_name_the_url() {
+        let (cache, tmp) = temp_cache(1000);
+        let leftover = (0..1000).map(|seq| format!(".tmp-{}-{seq}", std::process::id()));
+        for name in leftover {
+            std::fs::write(tmp.path().join(name), "left over").unwrap();
+        }
+        let url = "http://user:secret@example.com/a?k=secret";
+        cache.set(url, "content").unwrap();
+        assert_eq!(cache.get(url).unwrap().content, "content");
+        for path in [cache.cache_path(url), cache.meta_path(url)] {
+            assert!(!std::fs::read_to_string(&path).unwrap().contains("secret"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+
+        // Files of earlier versions have the URL as a second line.
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let old = format!("cached_at={}\nurl={url}\n", now.unwrap().as_secs());
+        std::fs::write(cache.meta_path(url), old).unwrap();
+        assert_eq!(cache.get(url).unwrap().content, "content");
     }
 
     #[test]

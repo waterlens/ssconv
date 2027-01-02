@@ -1,18 +1,20 @@
 # ssconv
 
 A subscription converter that parses proxy subscriptions, mixes external rule
-sets, and generates Clash / Mihomo configuration files. Built in Rust with a
-clean separation between a platform-neutral core library and adapter layers for
-CLI, HTTP, and (future) WASM.
+sets, and generates configuration files for Clash / Mihomo, sing-box and Xray.
+Built in Rust with a clean separation between a platform-neutral core library
+and adapter layers for CLI, HTTP, and WASM.
 
 ## Features
 
 - **Subscription parsing** -- SS (SIP002 + legacy), VMess, Trojan, VLESS, SSR, Hysteria, Hysteria2, AnyTLS, TUIC, SOCKS5, HTTP proxy links, base64-encoded lists, Clash / Mihomo YAML with expanded outbound proxy type support
-- **Clash / Mihomo generation** -- complete YAML configs with proxies, proxy-groups, rules, rule-providers, sniffer, and rule-aware DNS
+- **Three output targets** -- Clash / Mihomo YAML, sing-box JSON, and Xray JSON; see [Output Targets](#output-targets)
+- **Complete configs** -- nodes, groups, rules, rule sets, sniffing, and rule-aware DNS
 - **Tailscale outbounds** -- reach your tailnet from the same config as your proxies, with routing rules and MagicDNS set up
 - **External rule mixing** -- fetch, cache, and compile rule sets from [meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) or any URL
 - **Single-URL request model** -- the entire conversion request can be encoded into one shareable URL
-- **Web frontend** -- built-in rule-set explorer and request builder with about 700 curated rule sets; imports generated URLs for editing
+- **Hosted short links** -- store a request on the server, fetch its config from `/s/<id>`, and edit it later under the same address
+- **Web frontend** -- built-in rule-set explorer and request builder with about 700 curated rule sets, preview, QR codes, and short links; imports generated URLs for editing
 - **Rule caching** -- file-based cache with TTL, stale-fallback on fetch failure
 - **CLI + HTTP** -- both interfaces share the same core conversion pipeline
 - **WASM-ready** -- core crate has no async/IO dependencies; a wasm-bindgen wrapper crate is included
@@ -49,8 +51,9 @@ docker run -p 7694:7694 -p 7695:7695 ssconv
 # Run CLI command
 docker run --rm ssconv convert --sub "https://example.com/sub"
 
-# With persistent cache
-docker run -p 7694:7694 -p 7695:7695 -v ssconv-cache:/root/.cache/ssconv ssconv
+# Keep the rule cache and the hosted short links when the container is replaced
+docker run -p 7694:7694 -p 7695:7695 \
+  -v ssconv-cache:/root/.cache/ssconv -v ssconv-data:/var/lib/ssconv ssconv
 ```
 
 Build the image locally:
@@ -125,7 +128,13 @@ ssconv convert \
 
 # Output to file
 ssconv convert --sub "https://example.com/sub" -o config.yaml
+
+# For sing-box 1.12, or for Xray
+ssconv convert --sub "https://example.com/sub" --target sing-box --sing-box-version 1.12
+ssconv convert --sub "https://example.com/sub" --target v2ray
 ```
+
+Warnings and logs go to stderr. `ssconv convert --help` lists all options.
 
 ### HTTP Server
 
@@ -135,7 +144,20 @@ ssconv serve --listen 0.0.0.0:7694
 
 # With frontend and custom cache settings
 ssconv serve --listen 0.0.0.0:7694 --with-frontend 7695 --cache-ttl 3600
+
+# Keep at most 50 hosted short links, in ./profiles
+ssconv serve --listen 0.0.0.0:7694 --profile-dir ./profiles --max-profiles 50
 ```
+
+`--listen` is for the API only; the frontend listens on all interfaces. The
+server does not fetch from private and loopback addresses unless you start it
+with `--allow-private-ips`. Use that only where nobody else can reach the
+server.
+
+Web pages from anywhere can call the API. With `--allow-private-ips`, only pages
+from the same host name can, because others could read your network through the
+server. The port may differ, and `localhost` and `127.0.0.1` count as the same
+host.
 
 ### Cache Management
 
@@ -144,32 +166,97 @@ ssconv cache-info     # View cache statistics
 ssconv cache-clear    # Clear cache
 ```
 
+## Output Targets
+
+| `target` | Alias | Output | Clients |
+|----------|-------|--------|---------|
+| `clash` (default) | `mihomo` | YAML | Mihomo and apps built on it |
+| `sing-box` | `singbox` | JSON | sing-box 1.12 and later |
+| `v2ray` | `xray` | JSON | Xray 26.3 and later |
+
+V2Ray itself cannot load the `v2ray` config: V2Ray 5 needs an older outbound
+layout and has neither REALITY nor Vision.
+
+sing-box and Xray refuse a whole file over one node they cannot use, so ssconv
+skips [such nodes](#supported-proxy-protocols). Groups and policies that relied
+on a skipped node use the next usable one or the `Proxy` group (the first group,
+if none has that name), never `DIRECT`. Nodes of type `direct` and `reject` count
+as `DIRECT` and `REJECT`, and come after all other nodes in a group. Nodes named
+like a group, a Tailscale outbound or a built-in policy are renamed for these two
+clients: `Proxy` becomes `Proxy-2`.
+
+Warnings name these nodes and other differences from Clash. The CLI prints them,
+the server sends them in a [header](#response). A request for these clients
+fails if no usable node is left, a policy does not exist, groups contain each
+other, or a group has the type `relay`.
+
+### sing-box Versions
+
+sing-box 1.14 changed the setting for rule-set downloads, and 1.15 no longer
+starts with the old one. Give the version of your client with
+`--sing-box-version 1.12` or `sing_box_version=1.12`. The server otherwise takes
+it from the `User-Agent`, which the sing-box apps send. The default is 1.14 and
+later; versions before 1.12 are refused.
+
+### Differences from Clash
+
+| | sing-box | Xray |
+|---|----------|------|
+| `select` group | can be switched in the app | always its first member; if that is a node, the fastest node of the group |
+| `select` group starting with `REJECT` or `PASS` | `REJECT` always blocks, `PASS` always goes on to the next rule | same |
+| `fallback` group | fastest node, or direct if `DIRECT` comes first | same |
+| `load-balance` group | fastest node | random node |
+| [Rule sets](#rule-modes) | downloaded by the app, or built in | built in |
+| DNS servers | the first usable one of each list | several, but only the first for `DIRECT` rule sets |
+| Fake IP | yes | no, the DNS mode has no effect |
+| [Tailscale](#tailscale-outbounds) | yes | left out |
+| Inbounds | TUN, and a local HTTP/SOCKS port | a local HTTP/SOCKS port |
+
+- sing-box downloads all remote rule sets on its first start, through the proxy,
+  and does not start without them.
+- `DIRECT` later in a `fallback` group, or anywhere in a `load-balance` group, is
+  not used. If all nodes are down, connections fail.
+- sing-box resolves names before it checks IP rules. The node gets the address
+  instead of the name, and names that do not resolve fail.
+- sing-box 1.12 and 1.13 do not start if the host name of a WireGuard node does
+  not resolve. They also cannot use REALITY nodes on an Xray 26.12 server.
+- In Xray, `geosite:cn` and `geoip:cn` alone make a config of about 5 MB, which
+  can be too much for a phone.
+- Xray finds group members by the beginning of their name, so `HK` is renamed to
+  `HK ·` if its group must not catch `HK 2`. A node called `dns-out` becomes
+  `dns-out-2`.
+
 ## HTTP API
 
 ### `GET /convert`
 
-Convert subscriptions to Clash config. Two parameter modes:
+Convert subscriptions to a config for one of the [targets](#output-targets). Two
+parameter modes:
 
 #### Simple Mode (query parameters)
 
 ```
-GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google>Proxy,geoip:cn>DIRECT&final=Proxy
+GET /convert?target=clash&sub=URL1|URL2&rules=geosite:google%3EProxy,geoip:cn%3EDIRECT&final=Proxy
 ```
+
+Percent-encode the values, at least `>` (`%3E`), `#` (`%23`) and `&` (`%26`).
+The examples below are not encoded.
 
 | Parameter | Description | Example |
 |-----------|-------------|---------|
-| `target`  | Output format (default: `clash`) | `clash`, `mihomo` |
+| `target`  | [Output target](#output-targets) (default: `clash`) | `clash`, `sing-box`, `v2ray` |
+| `sing_box_version` | [sing-box version](#sing-box-versions) of the client, for `target=sing-box` only | `1.12` |
 | `sub`     | Subscription sources, pipe-separated. Each source may be a remote subscription URL or a supported raw proxy link. | `https://a.com/sub\|hysteria2://host:443/?password=secret` |
 | `rules`   | Rule sources in `source>policy` format, comma-separated | `geosite:google>Proxy,geoip:cn>DIRECT` |
 | `final`   | Fallback policy (default: `DIRECT`) | `Proxy` |
 | `groups`  | Proxy groups in `name:type` format, comma-separated | `Proxy:select,Auto:url-test` |
 | `inline`  | Inline rules instead of rule-providers (`true`/`false`) | `true` |
-| `mrs`     | Prefer MRS for compatible rule-providers (`true`/`false`) | `true` |
-| `port`    | Clash mixed-port | `7891` |
-| `dns`     | DNS mode (default: `fake-ip`) | `fake-ip`, `redir-host` |
+| `mrs`     | Prefer MRS for compatible rule-providers (`true`/`false`), Clash only | `true` |
+| `port`    | Local HTTP/SOCKS port | `7891` |
+| `dns`     | [DNS mode](#dns-modes) (default: `fake-ip`), not for `v2ray` | `fake-ip`, `redir-host` |
 | `ipv6_mode` | [IPv6 mode](#ipv6-modes) (default: `rule-based`) | `rule-based`, `strict-block`, `unrestricted` |
-| `reality_mlkem` | [X25519MLKEM768 for REALITY nodes](#reality-and-x25519mlkem768) (`true`/`false`, default: `true`) | `false` |
-| `tailscale` | [Tailscale outbound](#tailscale-outbounds) spec, repeatable | `name=home,accept-routes=true` |
+| `reality_mlkem` | [X25519MLKEM768 for REALITY nodes](#reality-and-x25519mlkem768) (`true`/`false`, default: `true`), Clash only | `false` |
+| `tailscale` | [Tailscale outbound](#tailscale-outbounds) spec, repeatable, not for `v2ray` | `name=home,accept-routes=true` |
 
 #### Full Mode (compressed JSON)
 
@@ -215,6 +302,9 @@ The `q` parameter contains `BASE64URL(DEFLATE(JSON))` where the JSON is a
 }
 ```
 
+`clash_options` applies to sing-box and Xray too, where they have the feature.
+`"sing_box_version": "1.12"` goes next to `target`.
+
 **Why DEFLATE + base64url?** JSON configs can be verbose. Compression typically
 reduces them by 60-80%. base64url encoding is URL-safe without additional
 percent-encoding. The result is a single string that can be shared or bookmarked.
@@ -232,8 +322,16 @@ ssconv decode "eNqLVkrOz0nVUUqu..."
 Or use the HTTP endpoint:
 
 ```
-GET /encode?target=clash&sub=https://example.com/sub&rules=geosite:google>Proxy
+GET /encode?target=clash&sub=https://example.com/sub&rules=geosite:google%3EProxy
 ```
+
+#### Response
+
+Clash configs are `text/yaml`, the others `application/json`. Errors are plain
+text: `400` if the request cannot work, `502` if a subscription or rule set could
+not be fetched. Warnings for sing-box and Xray are in `X-Ssconv-Warnings`, a JSON
+array in ASCII of at most 4 KB:
+`["Skipped 1 node that sing-box cannot use: SSR (ssr)."]`
 
 ### `GET /health`
 
@@ -252,12 +350,83 @@ ssconv forwards them on the generated response:
 When multiple subscriptions are fetched, the first response providing each
 header wins.
 
+A short link forwards only `subscription-userinfo` and `profile-update-interval`,
+and only if they contain nothing but numbers. Providers put the account or the
+subscription URL into the other two.
+
+## Hosted Short Links
+
+`ssconv serve` can store a request and serve its config at a short address,
+which stays the same when you change the request. Create and edit short links in
+the [frontend](ssconv-frontend/README.md#short-links) or with the API.
+
+```
+http://your-server:7694/s/<id>
+http://your-server:7694/s/<id>?target=sing-box
+```
+
+The answer is the same as from `/convert`, with freshly fetched subscriptions.
+`target` overrides the stored target. No other parameter is read.
+
+### API
+
+| Request | Answer |
+|---------|--------|
+| `POST /profiles` with a `ConversionRequest` as JSON | `201`, `{"id", "token"}` |
+| `GET /profiles/<id>` | `200`, `{"id", "request", "created_at", "updated_at"}`, times in Unix seconds |
+| `PUT /profiles/<id>` with a complete new request | `200`, `{"id", "updated_at"}` |
+| `DELETE /profiles/<id>` | `204` |
+
+The edit token is shown only once, in the answer to `POST`. The other requests
+need it in the header `Authorization: Bearer <token>`. Errors are plain text. To
+create a link with curl: `curl -d @request.json http://127.0.0.1:7694/profiles`
+
+The **edit link** is the short link followed by `#` and the token. Paste it into
+**Import URL** in the frontend to edit the link from another browser. The part
+after `#` is not sent to the server.
+
+### Security
+
+| Whoever has | can |
+|-------------|-----|
+| the short link | use all nodes. The config contains their passwords, Tailscale auth keys and the URLs of custom rule sets that the client downloads. Your data usage and the update interval are [passed on](#upstream-header-forwarding) |
+| the edit link | also read the stored request with its subscription URLs, and change or delete the link |
+| access to the server's files | read all stored requests in plain text. Tokens are stored as hashes, and a lost one cannot be recovered |
+| access to the API | create links until the limit is reached. There is no login |
+
+On a public server:
+
+- Do not use `--allow-private-ips`.
+- Create your links, then restart with `--max-profiles 0`. They keep working and
+  can be edited, but nobody can create new ones.
+- Put a reverse proxy with TLS in front and let the API listen on
+  `127.0.0.1:7694`. Otherwise links, tokens and configs travel unencrypted.
+- Protect the access log of the proxy. It usually records short links and the
+  complete queries of `/convert`.
+
+### Storage
+
+Each link is a file, `<id>.json`, that only the user running ssconv can read.
+The directory is `--profile-dir`, else `$STATE_DIRECTORY/profiles`
+(`/var/lib/ssconv/profiles` with systemd and Docker), else
+`$XDG_DATA_HOME/ssconv/profiles` or `~/.local/share/ssconv/profiles`. Two
+servers must not share it, or changes can get lost.
+
+If `--profile-dir` cannot be used, the server does not start. With the others it
+logs a warning and runs without short links.
+
+Links do not expire. The limit is 1000, or what you set with `--max-profiles`.
+To back them up, copy the directory; the server can keep running. To delete a
+link without its token, remove its file. A damaged file is renamed to
+`<id>.json.damaged` at the next start, and the link is gone.
+
 ## Rule System
 
 ### DNS Modes
 
 `ssconv` supports two DNS strategies through `--dns-mode`, the simple-query
-`dns` parameter, or `clash_options.dns.enhanced_mode`:
+`dns` parameter, or `clash_options.dns.enhanced_mode`. Xray has neither and only
+uses the resolvers:
 
 - **`fake-ip` (default):** emits Mihomo's rule-based fake-IP filter. Domain and
   classical rule providers requested with `DIRECT` or `PASS` use `real-ip`;
@@ -274,7 +443,11 @@ Both strategies use the same resolver topology:
   `8.8.4.4`) DoH are reached through the `Proxy` policy.
 - Encrypted AliDNS/DNSPod resolvers bootstrap proxy-node domains and
   re-resolve traffic selected for `DIRECT`.
-- DNS listens on loopback (`127.0.0.1:1053`) by default.
+- DNS listens on loopback (`127.0.0.1:1053`) by default. sing-box and Xray have
+  no such port. They answer the DNS queries that pass through them, or leave
+  names to the system if `clash_options.dns` has `"enable": false`.
+- sing-box and Xray ask `proxy_server_nameserver` and `default_nameserver`
+  directly, even with a `#Group` on them.
 
 Rule-aware fake-IP classification is static: it uses the policy in the
 conversion request. Changing an auto-created service group from `Proxy` to
@@ -283,7 +456,7 @@ conversion request. Changing an auto-created service group from `Proxy` to
 ### IPv6 Modes
 
 Set the mode with `--ipv6-mode`, the simple-query `ipv6_mode` parameter, or
-`clash_options.ipv6_mode`:
+`clash_options.ipv6_mode`. In the Clash config it does this:
 
 | Mode | `dns.ipv6` | `dns.fake-ip-range6` (`fake-ip` only) | `IP-CIDR6,::/0,REJECT` rule | Use it when |
 |------|------------|---------------------------------------|-----------------------------|-------------|
@@ -305,6 +478,11 @@ Set the mode with `--ipv6-mode`, the simple-query `ipv6_mode` parameter, or
   records.
 - `unrestricted` ignores that field. It writes `dns.ipv6: false` only when
   `clash_options.ipv6` is `false`.
+
+sing-box and Xray configs follow the same modes, but `"ipv6": false` in
+`clash_options` turns off `AAAA` records in all of them. Xray has no fake IP, so
+`unrestricted` equals `rule-based` there. With `strict-block` or `"ipv6": false`
+it uses IPv4 for direct connections and for nodes given by host name.
 
 ### Rule Sources
 
@@ -332,6 +510,8 @@ Anything else is rejected with an error (HTTP `400` on `/convert` and
 the matching `geosite:` or `geoip:` set, or the full URL of the `.yaml` or
 `.list` file.
 
+sing-box downloads the same sets as `.srs` files from the `sing` branch.
+
 ### Policy Groups
 
 Every rule source gets a select group named after the service, with the
@@ -352,41 +532,50 @@ the client:
   as `DIRECT` also gets a number.
 - To use a group of your own, define it in `proxy_groups` and set it as the
   policy: `geosite:telegram>Telegram` goes straight to your `Telegram` group.
+- In sing-box, rule sets with the policy `REJECT` or `PASS` get no group.
 
 ### Rule Modes
 
-- **Rule-provider mode** (default): Rule-set URLs are emitted as Clash
-  `rule-providers`. The Clash client fetches them at runtime. The converter
-  is stateless for rule handling in this mode.
+Who downloads the rules depends on the mode and the target:
 
-- **MRS provider mode** (`--mrs-rules`, `mrs=true`, or
-  `"mrs_rule_providers": true`): MetaRules `geosite:`, `geoip:`, and `asn:`
-  presets use precompiled `.mrs` providers. Classical providers remain in
-  their normal YAML/text format. This reduces Mihomo's provider parsing and
-  startup-memory overhead, which is especially useful for constrained clients.
+| Mode | Clash | sing-box | Xray |
+|------|-------|----------|------|
+| Provider (default) | client, as YAML or text | client, as `.srs` | ssconv |
+| MRS: `--mrs-rules`, `mrs=true`, `"mrs_rule_providers": true` | client, as `.mrs` | as above | ssconv |
+| Inline: `--inline-rules`, `inline=true`, `"inline": true` on a rule set | ssconv | ssconv | ssconv |
 
-- **Inline mode** (`--inline-rules` or `"inline": true`): Rule-set content is
-  fetched and embedded as `type: inline` providers with `payload:` fields.
-  CLI/simple-query inline and MRS modes are mutually exclusive.
+What ssconv downloads is built into the config and changes only when the client
+updates its subscription. For sing-box, ssconv also downloads custom URLs in
+every mode, except `.srs` and `.json` files. MRS mode lowers Mihomo's memory use
+at startup. It works for presets only, and not together with inline mode on the
+command line or in a simple query.
+
+A custom rule set is named after its URL, without credentials, query and
+fragment. In sing-box and Xray configs and in Clash configs from a short link, a
+built-in list shows only the file name, or `Custom` if the URL has none. Lists
+that the client downloads have their full URL in the config.
 
 ### Source Format Handling
 
-- **MetaRules**: YAML in standard provider mode; MRS in MRS provider mode.
-- **Raw URLs**: The file extension decides the provider format: `.yaml` / `.yml`,
-  `.mrs`, or text for `.list`, `.txt` and everything else. `behavior` says how
-  the entries are read (`domain`, `ipcidr` or `classical`); CLI and
+- **Raw URLs**: In Clash configs, the file extension decides the provider
+  format: `.yaml` / `.yml`, `.mrs`, or text for everything else. `behavior` says
+  how the entries are read (`domain`, `ipcidr` or `classical`); CLI and
   simple-query rules use `classical`.
-- **Inline mode** reads YAML `payload:` and plain-text lists, not `.mrs`.
+- **Files that ssconv reads itself** can be YAML with `payload:` or plain-text
+  lists, whatever their extension. `.mrs` works only in Clash, `.srs` and
+  `.json` only in sing-box. Entries that sing-box and Xray do not have, such as
+  `DOMAIN-REGEX`, are left out with a warning.
 
 ### Caching & Fallback
 
 - **Rule-set content** is cached to disk with a configurable TTL (default: 24h).
   Cache location: `~/.cache/ssconv/` (configurable via `--cache-dir`).
+- Only the user that runs ssconv can read the cache. Files from v0.5.0 and older
+  contain rule-set URLs; `ssconv cache-clear` removes them.
 - **Subscription content is never cached** -- always fetched fresh.
 - On rule fetch failure with valid cache (even expired): falls back to cached
   content with a warning.
 - On rule fetch failure with no cache: returns an error.
-- Both YAML `payload:` and plain-text `.list` formats are auto-detected.
 
 ### Rule Ordering & Deduplication
 
@@ -396,11 +585,11 @@ the client:
 
 ## Tailscale Outbounds
 
-Phones allow only one active VPN, so the Tailscale app and a Mihomo client
-cannot run side by side. ssconv can put your tailnet inside the generated
-config instead, as one or more `type: tailscale` outbounds next to the
-subscription's proxies. A subscription is still required. Without Tailscale
-outbounds the output does not change.
+Phones allow only one active VPN, so the Tailscale app and a Mihomo or sing-box
+client cannot run side by side. ssconv can put your tailnet inside the generated
+config instead, as one or more Tailscale outbounds next to the subscription's
+proxies. A subscription is still required. Without Tailscale outbounds the
+output does not change.
 
 ### Fields
 
@@ -525,31 +714,43 @@ called that.
   will not work a second time) or picks up another one's identity. To avoid
   that, set `state_dir` yourself before changing the list, using `tailscale` for
   the outbound that is already in use.
+- **Other targets**: in sing-box the `Tailscale` group has no `REJECT`, and
+  `advertise_tags`, `udp: false`, `interface_name` and `routing_mark` are left
+  out with a warning, because some supported versions lack them. Xray has no
+  Tailscale; the policy `Tailscale` leads to `Proxy` there.
 - **`dialer_proxy`**: do not point it at a group that contains the same
   outbound.
 - **Auth keys**: a key in a URL ends up in browser histories and server logs.
   Leave `auth_key` out to avoid that; Mihomo then logs a login link on first
-  start.
+  start. A [short link](#hosted-short-links) does not contain the key, but its
+  config does.
 
 ## Operational Limits
 
 | Limit | Default | Scope |
 |-------|---------|-------|
 | Max cache size | 128 MiB | Total on-disk rule cache |
-| Max single rule file | 3 MiB | Per fetched rule file |
+| Max single rule file | 3 MiB | Per fetched rule file; 8 MiB for presets with sing-box and Xray |
+| Max rules together | 600,000 entries, 64 MiB | Per conversion for sing-box and Xray; long entries count more than once |
 | Max subscription body | 4 MiB | Per fetched subscription |
+| Nodes together | 20,000 | Per conversion for sing-box and Xray |
+| YAML size | 1,000,000 values, 128 levels | Per subscription or rule file, with aliases written out |
 | Subscriptions per request | 3 | Maximum subscription sources in one request |
 | Rule sets per request | 100 | Maximum rule-set sources in one request |
+| Proxy groups per request | 50 | Maximum proxy groups in one request |
 | Tailscale outbounds per request | 10 | Maximum Tailscale outbounds in one request |
 | Encoded `q` parameter | 64 KiB | Maximum base64url-encoded `q` string length |
 | Decompressed `q` payload | 512 KiB | Maximum inflated JSON size from `q` parameter |
 | HTTP conversion concurrency | 2 | Concurrent conversions in `serve` mode |
 | HTTP encode concurrency | 2 | Concurrent `/encode` requests in `serve` mode |
+| Stored short links | 1000 | Per server, set with `--max-profiles` |
+| Short link request | 128 KiB, 30 s | Maximum body of `POST` and `PUT /profiles`, and time to send it |
 
 - Requests exceeding per-request limits are rejected with a 400 error.
 - The `q` parameter is protected against compression bombs: both the encoded
   length and the decompressed payload size are bounded.
-- Subscription content is **never cached** -- always fetched fresh.
+- `geosite:cn` and `geoip:us` together have about 360,000 entries. A conversion
+  for Xray with 600,000 can need 700 MB of memory.
 
 ## Server Deployment
 
@@ -590,13 +791,18 @@ sudo bash install.sh install --no-systemd
 bash install.sh help
 ```
 
+`upgrade` keeps the configuration and the short links. It overwrites the systemd
+unit; put changes to that into an override (`sudo systemctl edit ssconv`).
+`uninstall -y` also deletes the configuration and all short links.
+
 ### Installed Layout
 
 | Path | Purpose |
 |------|---------|
 | `/usr/local/bin/ssconv` | Binary |
 | `/etc/ssconv/ssconv.env` | Service configuration (environment file) |
-| `/var/lib/ssconv/` | Data directory (cache, working dir) |
+| `/var/lib/ssconv/cache/` | Downloaded rule sets, can be deleted |
+| `/var/lib/ssconv/profiles/` | [Hosted short links](#hosted-short-links), worth a backup |
 | `/etc/systemd/system/ssconv.service` | systemd unit file |
 
 A dedicated `ssconv` system user is created to run the service.
@@ -639,6 +845,13 @@ journalctl -u ssconv --since today
 journalctl -u ssconv -n 100      # last 100 lines
 ```
 
+### Logging
+
+ssconv logs to stderr: its listen address, the directory for short links, every
+download, and failures. Subscriptions appear with number and host, rule sets
+with preset name or host. Full URLs, short link IDs, tokens, passwords and keys
+are not logged. `RUST_LOG=ssconv=warn` limits the log to problems.
+
 ### Release Artifacts
 
 Each release publishes pre-built binaries for Linux:
@@ -661,7 +874,11 @@ ssconv/
 |   |   +-- parser.rs      # Subscription content parsing
 |   |   +-- rule.rs        # Rule-set parsing, preset expansion, deduplication
 |   |   +-- request.rs     # ConversionRequest model + URL encoding/decoding
+|   |   +-- plan.rs        # Groups, policies, DNS and Tailscale routes, shared by all targets
 |   |   +-- generator.rs   # Clash/Mihomo YAML generation
+|   |   +-- singbox.rs     # sing-box JSON generation
+|   |   +-- xray.rs        # Xray JSON generation
+|   |   +-- json.rs        # JSON formatting
 |   |   +-- pipeline.rs    # Full conversion pipeline (parse -> compile -> generate)
 |   +-- ssconv-wasm/       # WASM adapter (wasm-bindgen exports)
 +-- src/
@@ -670,8 +887,8 @@ ssconv/
 |   +-- http.rs            # HTTP adapter (axum)
 |   +-- service.rs         # Service layer (fetch orchestration, caching)
 |   +-- cache.rs           # File-based cache with TTL
-+-- tests/
-    +-- integration_test.rs
+|   +-- profiles.rs        # Hosted short links, one file each
++-- tests/                 # Integration tests
 ```
 
 The core crate (`ssconv-core`) takes pre-fetched string content and produces
@@ -681,11 +898,13 @@ then hands data to the core pipeline.
 
 ### WASM
 
-The `ssconv-core` crate is designed for WASM compatibility (no async, no I/O,
-no platform-specific code). The `ssconv-wasm` crate provides a wasm-bindgen
-wrapper with three exports:
+The `ssconv-core` crate is designed for WASM compatibility (no async, no I/O, no
+platform-specific code). The `ssconv-wasm` crate provides a wasm-bindgen wrapper
+with five exports:
 
-- `convert(request_json, subscription_contents_json, rule_set_entries_json) -> yaml`
+- `rule_sets_to_fetch(request_json) -> [{"source": {...}, "url": "..."}]`, what to download before `convert`
+- `convert(request_json, subscription_contents_json, rule_set_entries_json) -> yaml or json`
+- `convert_with_warnings(...) -> {"body": "...", "warnings": ["..."]}`, same arguments
 - `encode_request(request_json) -> encoded_string`
 - `decode_request(encoded_string) -> request_json`
 
@@ -696,25 +915,44 @@ wasm-pack build --target web
 
 ## Supported Proxy Protocols
 
-| Protocol | Link Format | Clash Type | Notes |
-|----------|------------|------------|-------|
-| Shadowsocks | `ss://...` (SIP002 + legacy) | `ss` | Traditional AEAD + SIP-2022 (2022-blake3-*) |
-| VMess | `vmess://BASE64(JSON)` | `vmess` | |
-| Trojan | `trojan://pass@host:port?params` | `trojan` | |
-| VLESS | `vless://uuid@host:port?params` | `vless` | TCP, WS, gRPC, H2, QUIC; TLS, Reality, ECH |
-| ShadowsocksR | `ssr://BASE64(...)` | `ssr` | |
-| Hysteria2 | `hysteria2://[auth@]host[:port]/?key=value` or `hy2://...` | `hysteria2` | Query keys are preserved; supports query password and port hopping ranges |
-| TUIC | `tuic://uuid:pass@host:port?params` | `tuic` | v5, congestion control, UDP relay mode |
-| SOCKS5 | `socks5://` or `socks://` | `socks5` | Optional auth |
-| HTTP | `http://user:pass@host:port` | `http` | TLS via `https://` scheme |
+| Protocol | Link Format | Clash Type | sing-box | Xray | Notes |
+|----------|------------|------------|----------|------|-------|
+| Shadowsocks | `ss://...` (SIP002 + legacy) | `ss` | yes | yes | Traditional AEAD + SIP-2022 (2022-blake3-*) |
+| VMess | `vmess://BASE64(JSON)` | `vmess` | yes | yes | |
+| Trojan | `trojan://pass@host:port?params` | `trojan` | yes | yes | |
+| VLESS | `vless://uuid@host:port?params` | `vless` | yes | yes | TCP, WS, gRPC, H2, QUIC; TLS, Reality, ECH |
+| ShadowsocksR | `ssr://BASE64(...)` | `ssr` | -- | -- | |
+| Hysteria | `hysteria://host:port?params` or `hy://...` | `hysteria` | yes | -- | Speeds as `up` / `down` or `up-speed` / `down-speed` |
+| Hysteria2 | `hysteria2://[auth@]host[:port]/?key=value` or `hy2://...` | `hysteria2` | yes | -- | Query keys are preserved; supports query password and port hopping ranges |
+| TUIC | `tuic://uuid:pass@host:port?params` | `tuic` | yes | -- | v5, congestion control, UDP relay mode |
+| AnyTLS | `anytls://pass@host:port?params` | `anytls` | yes | -- | |
+| SOCKS5 | `socks5://` or `socks://` | `socks5` | yes, without TLS | yes | Optional auth |
+| HTTP | `http://user:pass@host:port` | `http` | yes | yes | TLS via `https://` scheme |
+| WireGuard | -- | `wireguard` | yes | -- | |
+| SSH | -- | `ssh` | yes | -- | |
 
-All protocols are also parsed from Clash YAML `proxies` sections.
+All protocols are also parsed from Clash YAML `proxies` sections. Nodes of other
+types, such as `snell`, are kept for Clash only. For sing-box, option names may
+be written with `_` instead of `-`.
+
+A node is also skipped if the client lacks one of its options. The most common:
+
+| Option | sing-box | Xray |
+|--------|----------|------|
+| Transports for VMess, VLESS, Trojan | TCP, WS, HTTPUpgrade, gRPC, H2 with TLS, HTTP without TLS | TCP, HTTP header, WS, HTTPUpgrade, gRPC, XHTTP |
+| Shadowsocks plugins | `obfs`, `v2ray-plugin`, `shadow-tls` | none |
+| VLESS encryption | no | yes |
+| Certificate pin (`fingerprint`) | no | yes |
+| `skip-cert-verify` | yes | no; the node stays, but needs a valid certificate |
+| VMess with `alterId` above 0 | yes | only on servers that also accept AEAD |
+| VLESS without TLS, REALITY or encryption | yes | only to private addresses |
 
 ### REALITY and X25519MLKEM768
 
 By default ssconv writes `support-x25519mlkem768: true` into the `reality-opts`
 of VLESS REALITY nodes. It turns on the post-quantum key share in Mihomo's
-handshake, for REALITY servers on Xray v26 and later.
+handshake, for REALITY servers on Xray v26 and later. sing-box and Xray have no
+such switch.
 
 A value from the subscription is kept, `true` or `false`. It is read from
 `reality-opts` in Clash YAML and from the `support-x25519mlkem768` parameter of
@@ -725,10 +963,16 @@ To leave the key out of nodes without a value, use `--reality-mlkem false`,
 
 ## Limitations
 
-- **Output format**: Only Clash / Mihomo YAML currently. The architecture
-  supports adding Surge, sing-box, etc. by implementing new generators.
+- **Output formats**: No V2Ray 5, Surge or others.
 - **Rule formats**: Only YAML `payload:` and `.list` text rules. Binary formats
   (`.dat`, `.db`, `.mmdb`) are not parsed.
+- **Node options**: Clash configs lose some options of `ss`, `ssr`, `vmess`,
+  `vless`, `trojan`, `tuic`, `socks5` and `http` nodes, among them
+  `dialer-proxy` (the node then connects directly), `smux`, `fingerprint`,
+  client certificates, `ip-version`, `interface-name`, `routing-mark`, `tfo`,
+  `mptcp`, `udp-over-tcp`, VLESS `encryption` and `xhttp-opts`, parts of
+  `ws-opts`, and for VMess and Trojan `reality-opts`, `ech-opts` and
+  `client-fingerprint`. sing-box and Xray configs use them where they can.
 - **No regex filtering**: Proxy group node filtering uses substring match, not
   full regex.
 - **DNS rule timing**: IP-CIDR/GeoIP rules cannot choose fake versus real DNS
@@ -736,7 +980,6 @@ To leave the key out of nodes without a value, use `--reality-mlkem false`,
   set when real-IP application compatibility is required.
 - **URL length**: The compressed `q` parameter may exceed browser URL limits for
   very complex configurations.
-- **WireGuard**: Not yet supported.
 
 ## License
 

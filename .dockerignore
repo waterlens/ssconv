@@ -1,0 +1,15 @@
+# Only what `cargo build` needs: local files, such as a `profiles` directory with short links in it,
+# are not sent along then, whatever they are called.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!src
+# Both are compiled into the binary.
+!ssconv-frontend/index.html
+!ssconv-frontend/rulesets.json
+
+**/target
+**/.DS_Store
+**/*.swp
+**/*.swo

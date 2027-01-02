@@ -13,6 +13,8 @@ RUN apt-get update && \
 COPY --from=builder /build/target/release/ssconv /usr/local/bin/ssconv
 
 ENV RUST_LOG=ssconv=info,tower_http=info
+# Hosted short links go to /var/lib/ssconv/profiles; mount a volume on /var/lib/ssconv to keep them.
+ENV STATE_DIRECTORY=/var/lib/ssconv
 EXPOSE 7694 7695
 
 ENTRYPOINT ["ssconv"]

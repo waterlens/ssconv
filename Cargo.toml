@@ -19,9 +19,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.10"
 hex = "0.4"
+base64 = "0.22"
+getrandom = { version = "0.3", features = ["std"] }
+subtle = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 
 [dev-dependencies]
-base64 = "0.22"
 flate2 = "1"
 tempfile = "3"

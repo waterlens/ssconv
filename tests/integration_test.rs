@@ -28,6 +28,7 @@ fn simple_request() -> ConversionRequest {
         final_policy: "DIRECT".into(),
         clash_options: ClashOptions::default(),
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -101,6 +102,7 @@ fn test_end_to_end_clash_generation() {
         final_policy: "Proxy".into(),
         clash_options: ClashOptions::default(),
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
 
     let input = PipelineInput {
@@ -176,6 +178,7 @@ fn test_rule_providers_mode() {
         final_policy: "Proxy".into(),
         clash_options: ClashOptions::default(),
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
 
     let input = PipelineInput {
@@ -238,6 +241,7 @@ fn test_mrs_rule_provider_mode_with_classical_fallback() {
             ..Default::default()
         },
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
 
     let input = PipelineInput {
@@ -322,6 +326,7 @@ fn test_request_url_encoding_roundtrip() {
             ..Default::default()
         },
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
 
     let encoded = encode_request(&request).unwrap();
@@ -1049,6 +1054,7 @@ fn test_list_rule_set_through_pipeline() {
         final_policy: "DIRECT".into(),
         clash_options: ClashOptions::default(),
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
 
     let input = PipelineInput {
@@ -1566,6 +1572,7 @@ fn test_decode_normal_request_still_works() {
         final_policy: "Proxy".into(),
         clash_options: ClashOptions::default(),
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
     let encoded = encode_request(&req).unwrap();
     let decoded = decode_request(&encoded).unwrap();
@@ -1614,6 +1621,7 @@ fn test_custom_proxy_group_without_proxy_name_updates_dns_fake_ip_and_service_gr
         final_policy: "Main".into(),
         clash_options: ClashOptions::default(),
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
 
     let output = convert(PipelineInput {
@@ -1684,6 +1692,7 @@ fn test_empty_proxy_group_falls_back_to_direct() {
         final_policy: "DIRECT".into(),
         clash_options: ClashOptions::default(),
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
 
     let output = convert(PipelineInput {
@@ -1743,6 +1752,7 @@ fn test_provider_and_group_name_collisions_are_disambiguated() {
         final_policy: "Proxy".into(),
         clash_options: ClashOptions::default(),
         tailscale_outbounds: Vec::new(),
+        ..Default::default()
     };
 
     let output = convert(PipelineInput {

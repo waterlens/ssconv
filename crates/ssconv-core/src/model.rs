@@ -1,4 +1,4 @@
-use crate::error::SsconvError;
+use crate::error::{SsconvError, quoted};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -12,6 +12,11 @@ pub struct ProxyNode {
     pub name: String,
     #[serde(flatten)]
     pub protocol: ProxyProtocol,
+    /// Clash options of the node that `protocol` may lack: the whole mapping for a YAML node, for a
+    /// link what its typed config has no field for. Only the JSON targets use it; the Clash output
+    /// is written from `protocol` alone.
+    #[serde(skip)]
+    pub full: Option<serde_yaml::Mapping>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -684,7 +689,8 @@ impl std::str::FromStr for Ipv6Mode {
             "strict-block" => Ok(Self::StrictBlock),
             "unrestricted" => Ok(Self::Unrestricted),
             _ => Err(format!(
-                "unknown IPv6 mode '{value}'; expected rule-based, strict-block, or unrestricted"
+                "unknown IPv6 mode {}; expected rule-based, strict-block, or unrestricted",
+                quoted(value)
             )),
         }
     }
@@ -763,7 +769,8 @@ impl std::str::FromStr for DnsMode {
             "fake-ip" => Ok(Self::FakeIp),
             "redir-host" => Ok(Self::RedirHost),
             _ => Err(format!(
-                "unknown DNS mode '{value}'; expected fake-ip or redir-host"
+                "unknown DNS mode {}; expected fake-ip or redir-host",
+                quoted(value)
             )),
         }
     }
@@ -1059,7 +1066,7 @@ pub fn validate_tailscale_outbounds(
             let label = if name.trim().is_empty() || is_tailscale_name_too_long(name) {
                 format!("#{}", index + 1)
             } else {
-                format!("'{}'", name.escape_debug())
+                quoted(&name.escape_debug().to_string())
             };
             SsconvError::InvalidRequest(format!("tailscale outbound {label}: {reason}"))
         })?;
@@ -1229,7 +1236,8 @@ pub fn parse_tailscale_cidr(raw: &str) -> crate::error::Result<(IpAddr, u8)> {
         .ok_or_else(|| SsconvError::InvalidRequest(format!("tailscale CIDR {TAILSCALE_CIDR_HINT}")))
 }
 
-fn parse_cidr(raw: &str) -> Option<(IpAddr, u8)> {
+/// Parse `<ip>/<prefix>` and clear the host bits.
+pub(crate) fn parse_cidr(raw: &str) -> Option<(IpAddr, u8)> {
     let (ip, prefix) = raw.trim().split_once('/')?;
     // `u8::from_str` would also accept a leading '+'.
     if !prefix.bytes().all(|b| b.is_ascii_digit()) {
